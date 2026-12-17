@@ -23,6 +23,7 @@
     "store:allow-save",
     "dialog:allow-open",
     "dialog:allow-save",
+    "dialog:allow-confirm",
     "fs:default",
     "fs:write-all",
     {

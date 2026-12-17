@@ -26,6 +26,8 @@
     } from "$lib/hooks/board-docs.svelte";
     import * as m from "$lib/paraglide/messages.js";
     import { openUrl } from "@tauri-apps/plugin-opener";
+    // window.confirm is a silent no-op in Tauri webviews — use the dialog plugin
+    import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 
     interface Props {
         workspacePath: string;
@@ -445,6 +447,7 @@
             newFileName = "README.md";
         }
         requestAnimationFrame(() => {
+            newFileInputEl?.scrollIntoView({ block: "nearest" });
             newFileInputEl?.focus();
             newFileInputEl?.select();
         });
@@ -459,6 +462,7 @@
         expandedFolders.add(entry.relativePath);
         expandedFolders = new Set(expandedFolders);
         requestAnimationFrame(() => {
+            newFileInputEl?.scrollIntoView({ block: "nearest" });
             newFileInputEl?.focus();
             newFileInputEl?.select();
         });
@@ -672,10 +676,15 @@
     let renameInputEl = $state<HTMLInputElement | null>(null);
 
     function startRename(entry: DocFileEntry) {
-        if (editing) return;
+        if (editing) {
+            // Silent no-ops look broken — say why nothing happens
+            showError("Finish or cancel editing before renaming.");
+            return;
+        }
         renamingPath = entry.relativePath;
         renameValue = entry.name;
         requestAnimationFrame(() => {
+            renameInputEl?.scrollIntoView({ block: "nearest" });
             renameInputEl?.focus();
             renameInputEl?.select();
         });
@@ -736,10 +745,11 @@
 
     async function confirmDelete(entry: DocFileEntry) {
         if (editing) return;
-        const confirmed = window.confirm(
+        const confirmed = await confirmDialog(
             entry.isDir
                 ? m.docs_delete_folder_confirm({ name: entry.name })
                 : m.docs_delete_file_confirm({ name: entry.name }),
+            { title: m.table_delete(), kind: "warning" },
         );
         if (!confirmed) return;
 
@@ -779,6 +789,7 @@
         creatingFolderIn = null;
         newFolderValue = "";
         requestAnimationFrame(() => {
+            newFolderInputEl?.scrollIntoView({ block: "nearest" });
             newFolderInputEl?.focus();
         });
     }
@@ -791,6 +802,7 @@
         expandedFolders.add(entry.relativePath);
         expandedFolders = new Set(expandedFolders);
         requestAnimationFrame(() => {
+            newFolderInputEl?.scrollIntoView({ block: "nearest" });
             newFolderInputEl?.focus();
         });
     }
