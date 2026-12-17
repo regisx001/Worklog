@@ -27,6 +27,10 @@ export function getBoards(getWorkspacePath: () => string | null) {
             const db = await getDb(workspacePath);
             // Load active boards only
             _boards = await BoardRepo.listBoards(db, { limit: 50, archived: false });
+            // Drop a stale active board left over from a previous workspace
+            if (_active && !_boards.some((b) => b.id === _active!.id)) {
+                _active = null;
+            }
             // Auto-select first board if none active
             if (!_active && _boards.length > 0) {
                 _active = _boards[0];

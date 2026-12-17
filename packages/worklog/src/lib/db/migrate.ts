@@ -474,6 +474,11 @@ export async function runMigrations(db: Database): Promise<void> {
         `SELECT schema_version FROM workspace_meta WHERE id = 1`
     );
 
+    // No workspace_meta row at all: the tables were just created by
+    // CREATE_TABLES at the current schema — running the migration chain
+    // would rebuild fresh tables for nothing. Stamp and return.
+    if (rows.length === 0) return;
+
     const current = rows[0]?.schema_version ?? 0;
 
     if (current === SCHEMA_VERSION) return;

@@ -51,16 +51,15 @@ export async function listAllTickets(
     return rows.map(deserialize);
 }
 
-export async function countTicketsByStatus(
+export async function countTicketsByStatusMap(
     db: Database,
     board_id: string,
-    status: string
-): Promise<number> {
-    const rows = await db.select<{ count: number }[]>(
-        `SELECT COUNT(*) as count FROM tickets WHERE board_id = ? AND status = ?`,
-        [board_id, status]
+): Promise<Record<string, number>> {
+    const rows = await db.select<{ status: string; count: number }[]>(
+        `SELECT status, COUNT(*) as count FROM tickets WHERE board_id = ? GROUP BY status`,
+        [board_id]
     );
-    return rows[0]?.count ?? 0;
+    return Object.fromEntries(rows.map((r) => [r.status, r.count]));
 }
 
 export async function getTicketById(db: Database, id: string): Promise<Ticket | null> {
@@ -122,30 +121,31 @@ export async function updateTicket(db: Database, id: string, input: UpdateTicket
     const existing = await getTicketById(db, id);
     if (!existing) throw new Error(`Ticket ${id} not found`);
 
-    const updated: Ticket = {
-        ...existing,
-        ...input,
-        updated_at: new Date().toISOString(),
-    };
+    // Only write the fields that were actually passed: a full-row write
+    // from a stale read clobbers concurrent updates of other fields.
+    const columns = ['title', 'description', 'status', 'priority', 'ticket_type',
+        'position', 'due_date', 'start_date', 'labels', 'comments'] as const;
+    const sets: string[] = [];
+    const params: unknown[] = [];
 
-    await db.execute(
-        `UPDATE tickets
-     SET title = ?, description = ?, status = ?, priority = ?, ticket_type = ?, position = ?, due_date = ?, start_date = ?, labels = ?, comments = ?, updated_at = ?
-     WHERE id = ?`,
-        [
-            updated.title, updated.description, updated.status,
-            updated.priority,
-            updated.ticket_type,
-            updated.position,
-            updated.due_date,
-            updated.start_date,
-            JSON.stringify(updated.labels),
-            JSON.stringify(updated.comments),
-            updated.updated_at, id
-        ]
-    );
+    for (const col of columns) {
+        const value = (input as Record<string, unknown>)[col];
+        if (value !== undefined) {
+            sets.push(`${col} = ?`);
+            params.push(col === 'labels' || col === 'comments' ? JSON.stringify(value) : value);
+        }
+    }
 
-    return updated;
+    if (sets.length > 0) {
+        sets.push(`updated_at = ?`);
+        params.push(new Date().toISOString(), id);
+        await db.execute(
+            `UPDATE tickets SET ${sets.join(', ')} WHERE id = ?`,
+            params,
+        );
+    }
+
+    return { ...existing, ...input, updated_at: new Date().toISOString() } as Ticket;
 }
 
 export async function deleteTicket(db: Database, id: string): Promise<void> {
@@ -208,4 +208,25 @@ export async function countOverdueTickets(db: Database): Promise<number> {
            AND status != 'done'`,
     );
     return rows[0]?.count ?? 0;
+}
+
+/**
+ * Count all tickets grouped by status, excluding tickets that belong to
+ * archived boards.
+ */
+export async function countAllTicketsByStatus(
+    db: Database,
+): Promise<Record<string, number>> {
+    const rows = await db.select<{ status: string; count: number }[]>(
+        `SELECT t.status AS status, COUNT(*) AS count
+         FROM tickets t
+         JOIN boards b ON b.id = t.board_id
+         WHERE b.archived_at IS NULL
+         GROUP BY t.status`,
+    );
+    const counts: Record<string, number> = {};
+    for (const row of rows) {
+        counts[row.status] = row.count;
+    }
+    return counts;
 }

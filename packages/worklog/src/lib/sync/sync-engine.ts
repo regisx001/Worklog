@@ -1,5 +1,5 @@
 import type Database from '@tauri-apps/plugin-sql';
-import { mkdir, exists, writeTextFile } from '@tauri-apps/plugin-fs';
+import { mkdir, exists, writeTextFile, readDir, remove } from '@tauri-apps/plugin-fs';
 import { GitClient, type RemoteInfo } from './git-client';
 import type { SyncConfig, SyncResult } from './types';
 import { extractSnapshot } from '$lib/db/mappers/extract';
@@ -159,7 +159,8 @@ export class SyncEngine {
             await this.git.init(config.branch);
         }
 
-        await this.git.setRemote(config.remote_url, config.access_token);
+        this.git.setAuthToken(config.access_token);
+        await this.git.setRemote(config.remote_url);
         await this.git.setUser(
             config.git_name || 'Worklog',
             config.git_email || 'worklog@sync',
@@ -189,6 +190,25 @@ export class SyncEngine {
         const files = snapshotToFolderJsonFiles(await extractSnapshot(db));
         for (const [relativePath, content] of files.entries()) {
             await writeTextFile(`${this.syncDir}/${relativePath}`, content);
+        }
+
+        // Remove board files that no longer exist in the snapshot —
+        // otherwise deleted/archived boards resurrect on the next pull.
+        const boardsDir = `${this.syncDir}/boards`;
+        const currentNames = new Set(
+            [...files.keys()]
+                .filter((p) => p.startsWith('boards/'))
+                .map((p) => p.slice('boards/'.length)),
+        );
+        try {
+            const entries = await readDir(boardsDir);
+            for (const entry of entries) {
+                if (entry.isFile && !currentNames.has(entry.name)) {
+                    await remove(`${boardsDir}/${entry.name}`);
+                }
+            }
+        } catch {
+            // boards/ may not exist yet on the first snapshot
         }
 
         await this.git.addAll();

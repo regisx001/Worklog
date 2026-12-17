@@ -144,36 +144,3 @@ export async function checkForUpdate(
     }
 }
 
-/**
- * @deprecated LEGACY — Automatic installation is not planned.
- * Use checkForUpdate and redirect users to the manual download page.
- */
-export async function installUpdate(
-    _onState: UpdateCallback,
-    _existingState?: UpdateState,
-): Promise<void> {
-    console.warn("installUpdate is LEGACY and no longer functional.");
-    return Promise.resolve();
-}
-
-/**
- * Relaunch the application (called after install completes).
- */
-export async function relaunchApp(): Promise<void> {
-    const { relaunch } = await import("@tauri-apps/plugin-process");
-    await relaunch();
-}
-
-// ── Internal ──────────────────────────────────────────────────────────────
-
-/**
- * @deprecated LEGACY — Automatic download is not planned.
- */
-async function downloadAndInstall(
-    _update: unknown,
-    _state: UpdateState,
-    _emit: () => void,
-): Promise<void> {
-    console.warn("downloadAndInstall is LEGACY and no longer functional.");
-    return Promise.resolve();
-}

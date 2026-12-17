@@ -32,6 +32,20 @@ function startOfDay(d: Date): Date {
     return new Date(d.getFullYear(), d.getMonth(), d.getDate());
 }
 
+/** Format a local Date as "YYYY-MM-DD" (never UTC — no toISOString for user dates). */
+function toDateKey(date: Date): string {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+
+/** Parse a user date: "YYYY-MM-DD" as a local date, ISO datetimes as-is. */
+function parseUserDate(value: string): Date {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const [y, m, d] = value.split("-").map(Number);
+        return new Date(y, m - 1, d);
+    }
+    return new Date(value);
+}
+
 function getWeekNumber(d: Date): number {
     const oneJan = new Date(d.getFullYear(), 0, 1);
     const DAY_MS = 86400000;
@@ -89,7 +103,9 @@ export class GanttState {
         })).filter((g) => g.tickets.length > 0);
     }
 
-    get timeRange() {
+    // Memoized (recomputed only when tickets/searchQuery change) so per-row
+    // geometry math during drags doesn't rescan all tickets.
+    timeRange = $derived.by(() => {
         const now = new Date();
         const tickets = this.filteredTickets;
         if (tickets.length === 0) {
@@ -100,11 +116,11 @@ export class GanttState {
         let minDate = now.getTime();
         let maxDate = now.getTime();
         for (const t of tickets) {
-            const start = new Date(t.start_date ?? t.created_at).getTime();
+            const start = parseUserDate(t.start_date ?? t.created_at).getTime();
             if (start < minDate) minDate = start;
             if (start > maxDate) maxDate = start;
             if (t.due_date) {
-                const due = new Date(t.due_date).getTime();
+                const due = parseUserDate(t.due_date).getTime();
                 if (due > maxDate) maxDate = due;
                 if (due < minDate) minDate = due;
             }
@@ -114,10 +130,16 @@ export class GanttState {
             start: startOfDay(new Date(minDate - pad)),
             end: startOfDay(new Date(maxDate + pad + this.DAY_MS)),
         };
-    }
+    });
 
     get totalDays() {
         return Math.max(1, Math.round((this.timeRange.end.getTime() - this.timeRange.start.getTime()) / this.DAY_MS));
+    }
+
+    /** Date of day index i from the range start — local day math, DST-safe. */
+    dayAt(i: number): Date {
+        const s = this.timeRange.start;
+        return new Date(s.getFullYear(), s.getMonth(), s.getDate() + i);
     }
 
     get columns() {
@@ -125,7 +147,7 @@ export class GanttState {
         const s = this.timeRange.start;
         if (this.zoomLevel === "day") {
             for (let i = 0; i < this.totalDays; i++) {
-                const d = new Date(s.getTime() + i * this.DAY_MS);
+                const d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + i);
                 cols.push({
                     label: formatDate(d, { weekday: "short" }),
                     subLabel: formatDate(d, { month: "short", day: "numeric" }),
@@ -135,7 +157,7 @@ export class GanttState {
         } else if (this.zoomLevel === "week") {
             let i = 0;
             while (i < this.totalDays) {
-                const d = new Date(s.getTime() + i * this.DAY_MS);
+                const d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + i);
                 const span = Math.min(7, this.totalDays - i);
                 cols.push({
                     label: m.gantt_week_number({ number: getWeekNumber(d) }),
@@ -147,7 +169,7 @@ export class GanttState {
         } else {
             let i = 0;
             while (i < this.totalDays) {
-                const d = new Date(s.getTime() + i * this.DAY_MS);
+                const d = new Date(s.getFullYear(), s.getMonth(), s.getDate() + i);
                 const monthEnd = new Date(d.getFullYear(), d.getMonth() + 1, 0);
                 const daysLeft = Math.round((monthEnd.getTime() - d.getTime()) / this.DAY_MS) + 1;
                 const span = Math.min(daysLeft, this.totalDays - i);
@@ -170,7 +192,9 @@ export class GanttState {
         return this.totalDays * this.colWidth;
     }
 
-    get flatRows() {
+    // Memoized (recomputed only when tickets/searchQuery change) so the canvas
+    // row loop doesn't re-slice/reduce on every render.
+    flatRows = $derived.by(() => {
         const rows: RowItem[] = [];
         for (const g of this.groupedTickets) {
             rows.push({ kind: "group", status: g.status, label: g.label, color: g.color, icon: g.icon, count: g.tickets.length });
@@ -180,7 +204,7 @@ export class GanttState {
             }
         }
         return rows;
-    }
+    });
 
     get contentHeight() {
         return this.flatRows.reduce((h, r) => h + (r.kind === "group" ? this.GROUP_H : this.ROW_H), 0);
@@ -197,25 +221,25 @@ export class GanttState {
 
     getBarLeft(ticket: Ticket): number {
         const rangeStart = this.timeRange.start.getTime();
-        const start = new Date(ticket.start_date ?? ticket.created_at).getTime();
+        const start = parseUserDate(ticket.start_date ?? ticket.created_at).getTime();
         return Math.max(0, (start - rangeStart) / this.DAY_MS) * this.colWidth;
     }
 
     getBarWidth(ticket: Ticket): number {
         const now = new Date();
-        const start = new Date(ticket.start_date ?? ticket.created_at).getTime();
+        const start = parseUserDate(ticket.start_date ?? ticket.created_at).getTime();
         if (!ticket.due_date) {
             return Math.max(this.colWidth, ((now.getTime() - start) / this.DAY_MS) * this.colWidth);
         }
-        const due = new Date(ticket.due_date).getTime();
+        const due = parseUserDate(ticket.due_date).getTime();
         return Math.max(this.colWidth, ((due - start) / this.DAY_MS) * this.colWidth);
     }
 
     getElapsedPercent(ticket: Ticket): number {
         const now = new Date();
         if (!ticket.due_date) return 100;
-        const start = new Date(ticket.start_date ?? ticket.created_at).getTime();
-        const due = new Date(ticket.due_date).getTime();
+        const start = parseUserDate(ticket.start_date ?? ticket.created_at).getTime();
+        const due = parseUserDate(ticket.due_date).getTime();
         if (due <= start) return 100;
         return Math.min(100, Math.max(0, ((now.getTime() - start) / (due - start)) * 100));
     }
@@ -223,13 +247,16 @@ export class GanttState {
     isOverdue(ticket: Ticket): boolean {
         const now = new Date();
         if (!ticket.due_date || ticket.status === "done") return false;
-        return new Date(ticket.due_date).getTime() < now.getTime();
+        // Due today is not overdue — compare local date keys
+        return parseUserDate(ticket.due_date).getTime() < startOfDay(now).getTime();
     }
 
     getDaysLeft(ticket: Ticket): string {
         const now = new Date();
         if (!ticket.due_date) return m.gantt_no_due_date();
-        const diff = Math.ceil((new Date(ticket.due_date).getTime() - now.getTime()) / this.DAY_MS);
+        const diff = Math.round(
+            (parseUserDate(ticket.due_date).getTime() - startOfDay(now).getTime()) / this.DAY_MS,
+        );
 
         if (ticket.status === "done") {
             return m.gantt_completed();
@@ -253,15 +280,15 @@ export class GanttState {
 
     getDragDueDate(barLeftPx: number, barWidthPx: number): string {
         const rightPx = barLeftPx + barWidthPx;
-        const dayOffset = rightPx / this.colWidth;
-        const newDue = new Date(this.timeRange.start.getTime() + dayOffset * this.DAY_MS);
-        return newDue.toISOString().split("T")[0];
+        const dayOffset = Math.round(rightPx / this.colWidth);
+        const s = this.timeRange.start;
+        return toDateKey(new Date(s.getFullYear(), s.getMonth(), s.getDate() + dayOffset));
     }
 
     getDragStartDate(barLeftPx: number): string {
-        const dayOffset = barLeftPx / this.colWidth;
-        const newStart = new Date(this.timeRange.start.getTime() + dayOffset * this.DAY_MS);
-        return newStart.toISOString().split("T")[0];
+        const dayOffset = Math.round(barLeftPx / this.colWidth);
+        const s = this.timeRange.start;
+        return toDateKey(new Date(s.getFullYear(), s.getMonth(), s.getDate() + dayOffset));
     }
 
     async updateDueDate(ticketId: string, dueDate: string) {

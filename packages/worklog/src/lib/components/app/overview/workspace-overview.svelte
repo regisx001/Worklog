@@ -56,7 +56,7 @@
     }
 
     // ── Date range ──────────────────────────────────────────────────────────
-    const dateRange = $derived(() => {
+    const currentDateRange = $derived.by(() => {
         const now = new Date();
         const past = new Date(now);
         past.setDate(past.getDate() - 30);
@@ -68,8 +68,6 @@
             });
         return `${fmt(past)} - ${fmt(now)}`;
     });
-
-    const currentDateRange = $derived(dateRange());
 
     // ── Status accent colors ────────────────────────────────────────────────
     const STATUS_ACCENTS: Record<string, string> = {
@@ -212,7 +210,6 @@
                         <span class="metric-label"
                             >{m.overview_completion()}</span
                         >
-                        <span class="metric-trend metric-trend--up">↑ 5%</span>
                     </div>
                     <div class="metric-card">
                         <span class="metric-val metric-val--overdue"
@@ -709,10 +706,6 @@
     .metric-trend {
         font-size: 0.6875rem;
         margin-top: 0.125rem;
-    }
-
-    .metric-trend--up {
-        color: var(--cds-support-02, #24a148);
     }
 
     .metric-trend--down {

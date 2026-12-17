@@ -78,7 +78,7 @@
                 import("$lib/sync/sync-config.svelte").then(
                     ({ getSyncConfig }) => {
                         getSyncConfig()
-                            .load(db)
+                            .load(db, workspacePath)
                             .then(() => {
                                 initSyncScheduler();
                             });

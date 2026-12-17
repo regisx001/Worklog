@@ -128,17 +128,6 @@ export async function listEvents(
 }
 
 /**
- * Get the most recent events across all entities, newest first.
- * This is the primary source for reconstructing the undo/redo stack on startup.
- */
-export async function listRecentEvents(
-    db: Database,
-    limit: number = 100,
-): Promise<EventRecord[]> {
-    return listEvents(db, { desc: true, limit });
-}
-
-/**
  * Count total events.
  */
 export async function countEvents(db: Database): Promise<number> {

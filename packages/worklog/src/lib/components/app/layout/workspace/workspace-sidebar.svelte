@@ -163,8 +163,13 @@
                 ) {
                     void (async () => {
                         loadingMore = true;
-                        await boardsApi.loadMore?.();
-                        loadingMore = false;
+                        try {
+                            await boardsApi.loadMore?.();
+                        } catch (error) {
+                            console.error("Failed to load more boards:", error);
+                        } finally {
+                            loadingMore = false;
+                        }
                     })();
                 }
             },
@@ -300,11 +305,24 @@
 
     let archivedModalOpen = $state(false);
 
-    async function promptArchiveBoard(id: string) {
+    // Archive confirm (mirrors the delete-confirm pattern)
+    let archiveBoardId = $state<string | null>(null);
+    let archiveModalOpen = $state(false);
+
+    function promptArchiveBoard(id: string) {
+        archiveBoardId = id;
+        archiveModalOpen = true;
+    }
+
+    async function confirmArchiveBoard() {
+        if (!archiveBoardId) return;
         try {
-            await boardsApi.archive(id);
+            await boardsApi.archive(archiveBoardId);
         } catch (error) {
             console.error("Failed to archive board:", error);
+        } finally {
+            archiveModalOpen = false;
+            archiveBoardId = null;
         }
     }
 
@@ -585,6 +603,21 @@
 >
     <p>
         {m.modal_delete_board_msg()}
+    </p>
+</Modal>
+
+<Modal
+    size="xs"
+    bind:open={archiveModalOpen}
+    modalHeading={m.board_ctx_archive()}
+    primaryButtonText={m.board_ctx_archive()}
+    secondaryButtonText={m.modal_cancel()}
+    on:click:button--secondary={() => (archiveModalOpen = false)}
+    on:click:button--primary={confirmArchiveBoard}
+>
+    <p>
+        This board will be moved to the archived boards list. You can restore
+        it later from the archived boards section.
     </p>
 </Modal>
 

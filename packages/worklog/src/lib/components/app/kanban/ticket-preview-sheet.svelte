@@ -130,11 +130,13 @@
 
     const isOverdue = $derived.by(() => {
         if (!ticket?.due_date || ticket.status === "done") return false;
-        const due = new Date(ticket.due_date);
-        due.setHours(0, 0, 0, 0);
-        const now = new Date();
-        now.setHours(0, 0, 0, 0);
-        return due < now;
+        // due_date is a "YYYY-MM-DD" string, which new Date() parses as UTC
+        // midnight — off by a day in negative-offset timezones. Compare
+        // against the local calendar date instead.
+        const today = new Date();
+        const pad = (n: number) => String(n).padStart(2, "0");
+        const todayKey = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+        return ticket.due_date < todayKey;
     });
 
     function formatDate(dateStr: string | null | undefined): string {

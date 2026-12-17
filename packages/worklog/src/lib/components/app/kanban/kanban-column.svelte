@@ -19,6 +19,7 @@
         status,
         tickets,
         totalCount = 0,
+        loadedCount = 0,
         accentColor = "blue",
         isLoading = false,
         onconsider,
@@ -34,6 +35,7 @@
         status: TicketStatus;
         tickets: Ticket[];
         totalCount?: number;
+        loadedCount?: number;
         accentColor?: string;
         isLoading?: boolean;
         onconsider: (e: CustomEvent) => void;
@@ -47,7 +49,10 @@
     } = $props();
 
     let loadingMore = $state(false);
-    const hasMore = $derived(tickets.length < totalCount);
+    // `tickets` may be search-filtered, so compare the unfiltered loaded
+    // count against the unfiltered total — otherwise searching makes
+    // hasMore always true and loadMore loops forever.
+    const hasMore = $derived(loadedCount < totalCount);
 
     function setupObserver(node: HTMLElement) {
         const observer = new IntersectionObserver(
@@ -55,8 +60,13 @@
                 if (entries[0].isIntersecting && hasMore && !loadingMore && !isLoading) {
                     void (async () => {
                         loadingMore = true;
-                        await onloadMore?.(status);
-                        loadingMore = false;
+                        try {
+                            await onloadMore?.(status);
+                        } catch (error) {
+                            console.error("Failed to load more tickets:", error);
+                        } finally {
+                            loadingMore = false;
+                        }
                     })();
                 }
             },
@@ -100,17 +110,27 @@
     // dndzone expects the zone list to be updated from event payloads.
     let zoneItems = $state<Ticket[]>([]);
 
+    // Plain (non-reactive) flag: while a drag is in flight the zone list
+    // must only be updated from dnd events — syncing from the `tickets`
+    // prop mid-drag breaks the drag. Any prop change skipped during the
+    // drag is picked up by the fresh array the hook produces on finalize.
+    let dragging = false;
+
     $effect(() => {
-        zoneItems = tickets;
+        if (!dragging) {
+            zoneItems = tickets;
+        }
     });
 
     function handleConsider(e: CustomEvent) {
+        dragging = true;
         const detail = e.detail as { items?: Ticket[] };
         zoneItems = detail.items ?? zoneItems;
         onconsider(e);
     }
 
     function handleFinalize(e: CustomEvent) {
+        dragging = false;
         const detail = e.detail as { items?: Ticket[] };
         zoneItems = detail.items ?? zoneItems;
         onfinalize(e);
@@ -130,42 +150,48 @@
         <div class="column-accent-bar"></div>
     </header>
 
-    <!-- Drop zone -->
-    <div
-        class="drop-zone"
-        use:dndzone={{
-            items: zoneItems,
-            flipDurationMs,
-            type: "kanban-ticket",
-        }}
-        onconsider={handleConsider}
-        onfinalize={handleFinalize}
-        role="list"
-        aria-label={m.kanban_column_tickets_aria_label({ label })}
-    >
+    <!-- Drop zone scroll wrapper: the dndzone element must only contain
+         ticket items (svelte-dnd-action forbids other direct children),
+         so the sentinel / spinners / empty state live beside it. -->
+    <div class="drop-zone-scroll">
         {#if isLoading}
             <div class="column-loading">
                 <InlineLoading description={m.kanban_column_loading()} />
             </div>
         {:else}
-            {#each zoneItems as ticket (ticket.id)}
-                <div
-                    animate:flip={{ duration: flipDurationMs }}
-                    class="ticket-wrapper"
-                    role="listitem"
-                >
-                    <KanbanTicketCard
-                        {ticket}
-                        onEdit={onEditTicket}
-                        onDelete={onDeleteTicket}
-                        {onStatusChange}
-                        onPreview={onPreviewTicket}
-                    />
-                </div>
-            {/each}
+            <div
+                class="drop-zone"
+                use:dndzone={{
+                    items: zoneItems,
+                    flipDurationMs,
+                    type: "kanban-ticket",
+                }}
+                onconsider={handleConsider}
+                onfinalize={handleFinalize}
+                role="list"
+                aria-label={m.kanban_column_tickets_aria_label({ label })}
+            >
+                {#each zoneItems as ticket (ticket.id)}
+                    <div
+                        animate:flip={{ duration: flipDurationMs }}
+                        class="ticket-wrapper"
+                        role="listitem"
+                    >
+                        <KanbanTicketCard
+                            {ticket}
+                            onEdit={onEditTicket}
+                            onDelete={onDeleteTicket}
+                            {onStatusChange}
+                            onPreview={onPreviewTicket}
+                        />
+                    </div>
+                {/each}
+            </div>
 
-            <!-- Intersection sentinel -->
-            <div use:setupObserver class="sentinel"></div>
+            {#if hasMore}
+                <!-- Intersection sentinel (only rendered when more can load) -->
+                <div use:setupObserver class="sentinel"></div>
+            {/if}
 
             {#if loadingMore}
                 <div class="column-loading-more">
@@ -249,8 +275,9 @@
         border-radius: 0;
     }
 
-    /* Drop zone — fills remaining height */
-    .drop-zone {
+    /* Scroll wrapper — fills remaining height and scrolls both the
+       dndzone and the sentinel/spinners below it */
+    .drop-zone-scroll {
         flex: 1;
         display: flex;
         flex-direction: column;
@@ -263,8 +290,16 @@
         -ms-overflow-style: none;  /* IE and Edge */
     }
 
-    .drop-zone::-webkit-scrollbar {
+    .drop-zone-scroll::-webkit-scrollbar {
         display: none; /* Chrome, Safari and Opera */
+    }
+
+    /* Drop zone — only ticket items are direct children (dndzone contract) */
+    .drop-zone {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        min-height: 60px;
     }
 
     .ticket-wrapper {

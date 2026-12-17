@@ -48,9 +48,18 @@ function ensureHandlerRegistered(getPath: () => string | null) {
         switch (event.type) {
             case 'ticket:update': {
                 if (!event.after) throw new Error('Invalid undo event: missing after state');
+                // Take the pre-change state from the DB, not from the
+                // (possibly paginated) in-memory list.
+                const before = _tickets.find((t) => t.id === event.ticketId)
+                    ?? await TicketRepo.getTicketById(db, event.ticketId);
                 await TicketRepo.updateTicket(db, event.ticketId, event.after as UpdateTicketInput);
                 const updated = await TicketRepo.getTicketById(db, event.ticketId);
                 if (updated) {
+                    // Keep column counts in sync with undo/redo of moves
+                    if (before && before.status !== updated.status) {
+                        _counts[before.status] = Math.max(0, (_counts[before.status] ?? 0) - 1);
+                        _counts[updated.status] = (_counts[updated.status] ?? 0) + 1;
+                    }
                     const idx = _tickets.findIndex((t) => t.id === event.ticketId);
                     if (idx !== -1) {
                         _tickets[idx] = updated;
@@ -176,13 +185,15 @@ export function getTickets(
             if (hasBoardScope && boardId) {
                 // ── Board-scoped: paginated by status ────────────────────────
                 const statuses: string[] = ["backlog", "todo", "in_progress", "done"];
-                const [batchResults, countResults] = await Promise.all([
+                const [batchResults, countMap] = await Promise.all([
                     Promise.all(statuses.map(s => TicketRepo.listTickets(db, boardId, { status: s, limit: 20 }))),
-                    Promise.all(statuses.map(s => TicketRepo.countTicketsByStatus(db, boardId, s)))
+                    TicketRepo.countTicketsByStatusMap(db, boardId)
                 ]);
 
                 _tickets = batchResults.flat();
-                _counts = Object.fromEntries(statuses.map((s, i) => [s, countResults[i]]));
+                _counts = Object.fromEntries(
+                    statuses.map((s) => [s, countMap[s] ?? 0])
+                );
             } else {
                 // ── All tickets: full workspace ──────────────────────────────
                 _tickets = await TicketRepo.listAllTickets(db);
@@ -244,7 +255,10 @@ export function getTickets(
     async function update(id: string, input: UpdateTicketInput) {
         const workspacePath = requireWorkspacePath();
         const db = await getDb(workspacePath);
-        const oldTicket = _tickets.find(t => t.id === id);
+        // Fall back to the DB row so undo/lifecycle events are still
+        // recorded for tickets outside the loaded (paginated) window.
+        const oldTicket = _tickets.find(t => t.id === id)
+            ?? await TicketRepo.getTicketById(db, id);
         const ticket = await TicketRepo.updateTicket(db, id, input);
 
         _tickets = _tickets.map(t => t.id === id ? ticket : t).sort((a, b) => a.position - b.position);
@@ -339,11 +353,4 @@ export function getTickets(
         get mode() { return _mode },
         load, loadMore, create, update, addComment, remove
     };
-}
-
-// ── Backward-compatible alias ───────────────────────────────────────────────
-// useAllTickets(getWorkspacePath) === getTickets(getWorkspacePath)
-/** @deprecated Use `getTickets(path)` instead. Will be removed in a future release. */
-export function useAllTickets(getWorkspacePath: () => string | null) {
-    return getTickets(getWorkspacePath);
 }

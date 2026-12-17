@@ -59,18 +59,17 @@ async function listDirRecursive(
                 `${absoluteDir}/${entry.name}`,
                 rootDir,
             );
-            // Only include directories that have .md files inside
-            if (children.length > 0) {
-                results.push({
-                    name: entry.name!,
-                    relativePath: absoluteDir === rootDir
-                        ? entry.name!
-                        : `${absoluteDir.replace(rootDir + '/', '')}/${entry.name!}`,
-                    fullPath: `${absoluteDir}/${entry.name!}`,
-                    isDir: true,
-                    children,
-                });
-            }
+            // Include empty directories too — a freshly created folder
+            // must show up right away, not only once it has .md files.
+            results.push({
+                name: entry.name!,
+                relativePath: absoluteDir === rootDir
+                    ? entry.name!
+                    : `${absoluteDir.replace(rootDir + '/', '')}/${entry.name!}`,
+                fullPath: `${absoluteDir}/${entry.name!}`,
+                isDir: true,
+                children,
+            });
         } else if (entry.name?.endsWith('.md')) {
             const relative = absoluteDir === rootDir
                 ? entry.name
@@ -124,26 +123,43 @@ export async function createDocFile(
     fileName: string,
     content = '',
 ): Promise<string | null> {
+    // Validate the name before touching the filesystem. Subpaths
+    // ("folder/note.md") are allowed so files can be created inside
+    // folders, but every segment must be a plain directory/file name.
+    if (!fileName.trim()) {
+        throw new Error('File name cannot be empty.');
+    }
+    if (fileName.includes('\\')) {
+        throw new Error(`Invalid file name "${fileName}": "\\" is not allowed.`);
+    }
+    for (const segment of fileName.split('/')) {
+        if (!segment.trim() || segment === '.' || segment === '..') {
+            throw new Error(
+                `Invalid file name "${fileName}": empty, "." or ".." path segments are not allowed.`,
+            );
+        }
+    }
+
+    const dir = docsDir(workspacePath, boardId);
+    const fullPath = `${dir}/${fileName}`;
+    const parentDir = fullPath.substring(0, fullPath.lastIndexOf('/'));
+
+    // Ensure the docs directory (and any parent folder of the file) exists
     try {
-        const dir = docsDir(workspacePath, boardId);
-
-        // Ensure docs directory exists
-        const dirExists = await exists(dir);
-        if (!dirExists) {
-            await mkdir(dir, { recursive: true });
+        if (!(await exists(parentDir))) {
+            await mkdir(parentDir, { recursive: true });
         }
+    } catch (e) {
+        console.error(`[board-docs] Failed to create folder for ${fileName}:`, e);
+        return null;
+    }
 
-        const fullPath = `${dir}/${fileName}`;
+    // Refuse to overwrite an existing file
+    if (await exists(fullPath)) {
+        throw new Error(`A file named "${fileName}" already exists.`);
+    }
 
-        // Ensure parent subdirectory exists if fileName contains slashes
-        if (fileName.includes('/')) {
-            const parentDir = fullPath.substring(0, fullPath.lastIndexOf('/'));
-            const parentExists = await exists(parentDir);
-            if (!parentExists) {
-                await mkdir(parentDir, { recursive: true });
-            }
-        }
-
+    try {
         await writeTextFile(fullPath, content);
         console.log(`[board-docs] Created: ${fullPath}`);
         return fileName;
@@ -183,8 +199,8 @@ export async function writeDocFile(
 }
 
 /**
- * Delete a markdown file from the board's docs directory.
- * Returns true on success, false on failure.
+ * Delete a markdown doc file (or a folder, recursively) from the
+ * board's docs directory. Returns true on success, false on failure.
  */
 export async function deleteDocFile(
     workspacePath: string,
@@ -193,10 +209,11 @@ export async function deleteDocFile(
 ): Promise<boolean> {
     try {
         const fullPath = `${docsDir(workspacePath, boardId)}/${relativePath}`;
-        await remove(fullPath);
+        // recursive: required for directories, harmless for files
+        await remove(fullPath, { recursive: true });
         return true;
     } catch (e) {
-        console.error(`[board-docs] Failed to delete file ${relativePath}:`, e);
+        console.error(`[board-docs] Failed to delete ${relativePath}:`, e);
         return false;
     }
 }
@@ -238,12 +255,30 @@ export async function createDocFolder(
     boardId: string,
     folderName: string,
 ): Promise<string | null> {
+    // Subpaths ("parent/sub") are allowed so folders can be created inside
+    // folders; every segment must be a plain directory name.
+    if (!folderName.trim() || folderName.includes('\\')) {
+        throw new Error(`Invalid folder name "${folderName}".`);
+    }
+    for (const segment of folderName.split('/')) {
+        if (!segment.trim() || segment === '.' || segment === '..') {
+            throw new Error(
+                `Invalid folder name "${folderName}": empty, "." or ".." path segments are not allowed.`,
+            );
+        }
+    }
     try {
         const dir = docsDir(workspacePath, boardId);
         const fullPath = `${dir}/${folderName}`;
+        if (await exists(fullPath)) {
+            throw new Error(`A folder named "${folderName}" already exists.`);
+        }
         await mkdir(fullPath, { recursive: true });
         return folderName;
     } catch (e) {
+        if (e instanceof Error && (e.message.includes('Invalid folder name') || e.message.includes('already exists'))) {
+            throw e;
+        }
         console.error(`[board-docs] Failed to create folder ${folderName}:`, e);
         return null;
     }

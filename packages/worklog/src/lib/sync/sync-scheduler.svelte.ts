@@ -167,7 +167,7 @@ export function initSyncScheduler() {
         if (result.status === 'success') {
             syncConfig.updateLastSynced(result.timestamp);
             const db = await getDb(workspace.path);
-            await syncConfig.save(db);
+            await syncConfig.save(db, workspace.path);
             return;
         }
 

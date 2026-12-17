@@ -17,6 +17,27 @@
     let dragCurrentLeft = $state(0);
     let wasDragging = $state(false);
 
+    // Row top offsets, memoized so drag re-renders don't re-slice/reduce flatRows
+    const rowTops = $derived.by(() => {
+        const tops: number[] = [];
+        let h = 0;
+        for (const r of s.flatRows) {
+            tops.push(h);
+            h += r.kind === "group" ? s.GROUP_H : s.ROW_H;
+        }
+        return tops;
+    });
+
+    // Active drag listeners — removed on mouseup or on destroy (no leak mid-drag)
+    let dragListenersCleanup: (() => void) | null = null;
+
+    $effect(() => {
+        return () => {
+            dragListenersCleanup?.();
+            dragListenersCleanup = null;
+        };
+    });
+
     function onResizeStart(e: MouseEvent, ticket: Ticket, edge: DragEdge) {
         e.preventDefault();
         e.stopPropagation();
@@ -50,8 +71,8 @@
         };
 
         const onUp = async () => {
-            window.removeEventListener("mousemove", onMove);
-            window.removeEventListener("mouseup", onUp);
+            dragListenersCleanup?.();
+            dragListenersCleanup = null;
 
             const ticketId = dragTicketId;
             const moved = wasDragging;
@@ -81,6 +102,10 @@
 
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
+        dragListenersCleanup = () => {
+            window.removeEventListener("mousemove", onMove);
+            window.removeEventListener("mouseup", onUp);
+        };
     }
 </script>
 
@@ -99,7 +124,7 @@
     >
         <!-- Grid columns -->
         {#each { length: s.totalDays } as _, i}
-            {@const d = new Date(s.timeRange.start.getTime() + i * s.DAY_MS)}
+            {@const d = s.dayAt(i)}
             <div
                 class="grid-col"
                 class:grid-weekend={d.getDay() === 0 || d.getDay() === 6}
@@ -117,9 +142,7 @@
 
         <!-- Rows and bars -->
         {#each s.flatRows as row, idx}
-            {@const top = s.flatRows
-                .slice(0, idx)
-                .reduce((h, r) => h + (r.kind === "group" ? s.GROUP_H : s.ROW_H), 0)}
+            {@const top = rowTops[idx]}
 
             {#if row.kind === "group"}
                 <div

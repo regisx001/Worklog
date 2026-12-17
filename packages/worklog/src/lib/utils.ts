@@ -8,6 +8,8 @@ export type WithElementRef<T, U extends HTMLElement = HTMLElement> = T & { ref?:
 
 // Generates: TKT-A1B2C3, BRD-X9Y8Z7
 export function generateId(prefix: string): string {
-	const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
+	// crypto.randomUUID: Math.random() IDs are only ~31 bits of entropy and
+	// can collide across machines synced via git.
+	const rand = crypto.randomUUID().slice(0, 6).toUpperCase();
 	return `${prefix}-${rand}`;
 }
