@@ -45,11 +45,17 @@
 
         if (!_canvas || _offset <= 0 || hasScrolledToToday) return;
 
+        let tries = 0;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const raf = requestAnimationFrame(() => tryScroll());
+
         const tryScroll = () => {
             if (!gantt.canvasRef || gantt.canvasRef.clientWidth === 0) {
-                setTimeout(tryScroll, 50);
+                if (tries++ >= 20) return;
+                timer = setTimeout(tryScroll, 50);
                 return;
             }
+            timer = null;
             hasScrolledToToday = true;
             const viewportWidth = gantt.canvasRef.clientWidth;
             gantt.canvasRef.scrollLeft = Math.max(
@@ -60,7 +66,10 @@
                 gantt.rightPanelRef.scrollLeft = gantt.canvasRef.scrollLeft;
         };
 
-        requestAnimationFrame(tryScroll);
+        return () => {
+            cancelAnimationFrame(raf);
+            if (timer) clearTimeout(timer);
+        };
     });
 
     // Modals State
@@ -139,12 +148,10 @@
         actionError = null;
         editModalOpen = true;
     }
-    let deleteTicketTarget = $state<Ticket | null>(null);
-
     function promptDeleteTicket(id: string) {
         const t = ticketsHook.tickets.find((t) => t.id === id);
         if (t) {
-            deleteTicketTarget = t;
+            deleteTarget = t;
             deleteModalOpen = true;
         }
     }

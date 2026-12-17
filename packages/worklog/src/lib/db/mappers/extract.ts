@@ -10,7 +10,11 @@ import { EXPORT_VERSION } from './types';
 export async function extractSnapshot(db: Database): Promise<WorklogSnapshot> {
     const workspaceMeta = await WorkspaceRepo.getWorkspaceMeta(db);
     const appSettings = await SettingsRepo.getSettings(db);
-    const boards = await BoardRepo.listBoards(db);
+    // Archived boards are part of the snapshot too — otherwise archiving
+    // never syncs and stale files resurrect them as active boards.
+    const activeBoards = await BoardRepo.listBoards(db);
+    const archivedBoards = await BoardRepo.listBoards(db, { archived: true });
+    const boards = [...activeBoards, ...archivedBoards];
 
     // Build per-board snapshots with their tickets
     const boardSnapshots: BoardSnapshot[] = [];

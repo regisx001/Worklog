@@ -1,4 +1,14 @@
 import type { Ticket, TicketStatus, TicketPriority, TicketType } from '$lib/components/app/types';
+import { generateId } from '$lib/utils';
+
+const VALID_STATUSES = ['backlog', 'todo', 'in_progress', 'done'] as const;
+const VALID_PRIORITIES = ['p1', 'p2', 'p3'] as const;
+
+/** Fall back to a valid value instead of tripping the SQLite CHECK constraints
+ *  halfway through an import. */
+function clampEnum<T extends string>(value: string | undefined, allowed: readonly T[], fallback: T): T {
+    return allowed.includes(value as T) ? (value as T) : fallback;
+}
 
 /**
  * Parses a CSV line respecting quoted fields.
@@ -79,12 +89,12 @@ export function csvToTickets(csvContent: string, boardId?: string): Ticket[] {
         }
 
         const ticket: Ticket = {
-            id: row.id || '',
+            id: row.id || generateId('TKT'),
             board_id: row.board_id || boardId || '',
             title: row.title || '',
             description: row.description || '',
-            status: (row.status || 'todo') as TicketStatus,
-            priority: (row.priority || 'p2') as TicketPriority,
+            status: clampEnum(row.status, VALID_STATUSES, 'todo') as TicketStatus,
+            priority: clampEnum(row.priority, VALID_PRIORITIES, 'p2') as TicketPriority,
             ticket_type: (row.ticket_type || 'feature') as TicketType,
             position: parseFloat(row.position) || 0,
             due_date: row.due_date || null,

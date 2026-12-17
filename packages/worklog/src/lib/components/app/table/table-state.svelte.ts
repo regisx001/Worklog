@@ -69,6 +69,22 @@ const statusAccentMap: Record<TicketStatus, string> = {
     done: "var(--cds-support-02)",
 };
 
+function startOfDay(d: Date): Date {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+/**
+ * Parse a user date: "YYYY-MM-DD" as a local date (not UTC midnight),
+ * ISO datetimes as-is.
+ */
+function parseUserDate(value: string): Date {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        const [y, m, d] = value.split("-").map(Number);
+        return new Date(y, m - 1, d);
+    }
+    return new Date(value);
+}
+
 export class TableState {
     #ticketsHook: any;
     #sortHook = getTicketSort();
@@ -79,7 +95,9 @@ export class TableState {
         this.#getSearchQuery = getSearchQuery;
     }
 
-    get filteredTickets(): Ticket[] {
+    // Memoized (recomputed only when tickets/searchQuery/sort change) —
+    // groupedTickets and totalCount share this instead of re-filtering per read.
+    filteredTickets = $derived.by(() => {
         const q = this.#getSearchQuery();
         const tickets = q.trim()
             ? this.#ticketsHook.tickets.filter(
@@ -93,7 +111,7 @@ export class TableState {
             : this.#ticketsHook.tickets;
 
         return this.#sortHook.sortTickets(tickets);
-    }
+    });
 
     get groupedTickets() {
         return TICKET_STATUS_ORDER.map((status) => ({
@@ -107,22 +125,6 @@ export class TableState {
 
     get totalCount() {
         return this.filteredTickets.length;
-    }
-
-    customSort(a: any, b: any, { key }: { key: string }) {
-        switch (key) {
-            case "priority":
-                return String(a).localeCompare(String(b));
-            case "type":
-                return String(a).localeCompare(String(b));
-            case "dueDate":
-            case "created":
-                if (!a) return 1;
-                if (!b) return -1;
-                return new Date(a).getTime() - new Date(b).getTime();
-            default:
-                return String(a).localeCompare(String(b));
-        }
     }
 
     formatRelativeDate(dateStr: string | null): string {
@@ -147,10 +149,13 @@ export class TableState {
         overdue: boolean;
     } {
         if (!dateStr) return { text: "—", overdue: false };
-        const date = new Date(dateStr);
-        const now = new Date();
-        const diffMs = date.getTime() - now.getTime();
-        const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+        // due_date is "YYYY-MM-DD" — parse as a LOCAL date so it never shifts
+        // a day in non-UTC timezones, then compare whole local days.
+        const date = parseUserDate(dateStr);
+        const today = startOfDay(new Date());
+        const diffDays = Math.round(
+            (date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24),
+        );
 
         if (diffDays < 0)
             return {

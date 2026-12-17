@@ -32,7 +32,7 @@
     let deleteTarget = $state<Ticket | null>(null);
 
     function handleEdit(ticketId: string) {
-        const t = tableState.filteredTickets.find(
+        const t = ticketsHook.tickets.find(
             (t: Ticket) => t.id === ticketId,
         );
         if (t) {
@@ -42,7 +42,7 @@
     }
 
     function handleDelete(ticketId: string) {
-        const t = tableState.filteredTickets.find(
+        const t = ticketsHook.tickets.find(
             (t: Ticket) => t.id === ticketId,
         );
         if (t) {
@@ -88,8 +88,8 @@
 </script>
 
 <div class="table-view-shell">
-    <!-- Empty State -->
-    {#if tableState.totalCount === 0 && searchQuery.trim()}
+    <!-- Empty State (only when a search yields nothing — not while still loading) -->
+    {#if tableState.totalCount === 0 && searchQuery.trim() && !ticketsHook.loading}
         <div class="table-empty-state">
             <InlineNotification
                 kind="info"

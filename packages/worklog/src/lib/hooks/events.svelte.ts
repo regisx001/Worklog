@@ -146,27 +146,6 @@ export const TicketEvents = {
             },
         });
     },
-
-    archived(db: Database, ticketId: string, before: Record<string, unknown>) {
-        return emitEvent(db, {
-            entity_type: 'ticket',
-            entity_id: ticketId,
-            event_type: 'ticket_archived',
-            payload: { before, after: { ...before, archived: true } },
-        });
-    },
-
-    restored(db: Database, ticketId: string, after: Record<string, unknown>) {
-        return emitEvent(db, {
-            entity_type: 'ticket',
-            entity_id: ticketId,
-            event_type: 'ticket_restored',
-            payload: {
-                before: { ...after, archived: true },
-                after,
-            },
-        });
-    },
 };
 
 export const BoardEvents = {

@@ -9,12 +9,7 @@
         Button,
         TextArea,
         TextInput,
-        RadioButtonGroup,
-        RadioButton,
         ButtonSet,
-        Tabs,
-        Tab,
-        TabContent,
         Toggle,
         Select,
         SelectItem,
@@ -46,7 +41,7 @@
         runSyncOperation,
         syncState,
     } from "$lib/sync/sync-scheduler.svelte";
-    import type { SyncResult, SyncStatus } from "$lib/sync/types";
+    import type { SyncConfig, SyncResult, SyncStatus } from "$lib/sync/types";
     import { getAppZoom } from "$lib/hooks/app-zoom.svelte";
     import { formatDateTime } from "$lib/utils/date-format";
     import {
@@ -64,7 +59,6 @@
         ArrowLeft,
         Renew,
         MagicWand,
-        ColorPalette,
         WarningAlt,
         Launch,
         TrashCan,
@@ -82,7 +76,7 @@
         Upload,
     } from "carbon-icons-svelte";
     import { getWorkspaceShellContext } from "$lib/hooks/workspace-shell-context";
-    import { seedDatabase, seedLazyLoadingTest } from "$lib/db/seed";
+    import { seedLazyLoadingTest } from "$lib/db/seed";
     import { EventRepo, type EventRecord } from "$lib/db";
     import { Time } from "carbon-icons-svelte";
 
@@ -207,7 +201,7 @@
         if (!workspace.path) return;
         try {
             const db = await getDb(workspace.path);
-            await syncConfig.load(db);
+            await syncConfig.load(db, workspace.path);
             syncRemoteUrl = syncConfig.config.remote_url;
             syncAccessToken = syncConfig.config.access_token;
             syncBranch = syncConfig.config.branch;
@@ -220,25 +214,39 @@
             const engine = new SyncEngine(workspace.path);
             gitAvailable = await engine.isGitAvailable();
         } catch (e) {
+            // A failed load must be visible — otherwise the form saves empty
+            // values over the stored token.
             console.error("Failed to load sync config", e);
+            notifications.add({
+                kind: "error",
+                title: "Failed to load sync configuration",
+                subtitle: String(e),
+                timeout: 5000,
+            });
         }
+    }
+
+    /** The config exactly as shown in the form — sync operations must run
+     *  against the same values the buttons were gated on. */
+    function formSyncConfig(): SyncConfig {
+        return {
+            remote_url: syncRemoteUrl,
+            access_token: syncAccessToken,
+            branch: syncBranch,
+            git_name: syncGitName,
+            git_email: syncGitEmail,
+            auto_sync: syncAutoSync,
+            auto_sync_interval: syncAutoSyncInterval,
+            last_synced_at: syncConfig.config.last_synced_at,
+        };
     }
 
     async function saveSyncConfig() {
         if (!workspace.path) return;
         try {
             const db = await getDb(workspace.path);
-            syncConfig.config = {
-                remote_url: syncRemoteUrl,
-                access_token: syncAccessToken,
-                branch: syncBranch,
-                git_name: syncGitName,
-                git_email: syncGitEmail,
-                auto_sync: syncAutoSync,
-                auto_sync_interval: syncAutoSyncInterval,
-                last_synced_at: syncConfig.config.last_synced_at,
-            };
-            await syncConfig.save(db);
+            syncConfig.config = formSyncConfig();
+            await syncConfig.save(db, workspace.path);
             notifications.add({
                 kind: "success",
                 title: m.settings_sync_saved_title(),
@@ -262,6 +270,8 @@
         syncConfig.setStatus("pushing");
         try {
             const db = await getDb(workspace.path);
+            // Run against the form values the buttons were gated on
+            syncConfig.config = formSyncConfig();
             const result = await runSyncOperation(
                 workspace.path,
                 syncConfig.config,
@@ -270,7 +280,7 @@
 
             if (result.status === "success") {
                 syncConfig.updateLastSynced(result.timestamp);
-                await syncConfig.save(db);
+                await syncConfig.save(db, workspace.path);
                 notifications.add({
                     kind: "success",
                     title: m.sync_push_success(),
@@ -318,6 +328,8 @@
         syncConfig.setStatus("pulling");
         try {
             const db = await getDb(workspace.path);
+            // Run against the form values the buttons were gated on
+            syncConfig.config = formSyncConfig();
             const result = await runSyncOperation(
                 workspace.path,
                 syncConfig.config,
@@ -326,7 +338,7 @@
 
             if (result.status === "success") {
                 syncConfig.updateLastSynced(result.timestamp);
-                await syncConfig.save(db);
+                await syncConfig.save(db, workspace.path);
                 notifications.add({
                     kind: "success",
                     title: m.sync_pull_success(),
@@ -467,14 +479,6 @@
         return exportMode === "single-file"
             ? m.settings_export_mode_single_file()
             : m.settings_export_mode_folder();
-    }
-
-    function formatBytes(bytes: number): string {
-        if (bytes === 0) return "0 B";
-        const k = 1024;
-        const sizes = ["B", "KB", "MB", "GB"];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
-        return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
     }
 
     // ── Derived ────────────────────────────────────────────────────────────

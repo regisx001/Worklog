@@ -1,6 +1,7 @@
 <script lang="ts">
     import { marked } from "marked";
     import DOMPurify from "dompurify";
+    import { openUrl } from "@tauri-apps/plugin-opener";
     import * as m from "$lib/paraglide/messages.js";
 
     export let content: string = "";
@@ -9,9 +10,23 @@
     $: parsedHtml = content 
         ? DOMPurify.sanitize(marked.parse(content) as string) 
         : "";
+
+    // Open external links with the system browser instead of
+    // navigating the app webview in place.
+    function handleLinkClick(e: MouseEvent) {
+        const anchor = (e.target as HTMLElement).closest("a");
+        if (!anchor) return;
+        const href = anchor.getAttribute("href");
+        if (href && /^(https?:|mailto:)/i.test(href)) {
+            e.preventDefault();
+            openUrl(href).catch(console.error);
+        }
+    }
 </script>
 
-<div class="markdown-body">
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="markdown-body" onclick={handleLinkClick}>
     {#if parsedHtml}
         {@html parsedHtml}
     {:else}

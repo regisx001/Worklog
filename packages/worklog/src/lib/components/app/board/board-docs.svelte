@@ -24,6 +24,7 @@
         type DocFileEntry,
     } from "$lib/hooks/board-docs.svelte";
     import * as m from "$lib/paraglide/messages.js";
+    import { openUrl } from "@tauri-apps/plugin-opener";
 
     interface Props {
         workspacePath: string;
@@ -44,10 +45,15 @@
     // ── Editor state ───────────────────────────────────────────────────────
     let editing = $state(false);
     let draftContent = $state("");
+    // The path the draft was loaded from — saves always target this, so
+    // switching files while editing can never write the draft into the new file.
+    let draftPath = $state<string | null>(null);
     let pendingSave = $state(false);
     let editDraftEl = $state<HTMLTextAreaElement | null>(null);
     let saving = $state(false);
     let savedIndicator = $state(false);
+    // Error shown when reading the selected file fails (instead of a spinner)
+    let fileLoadError = $state<string | null>(null);
 
     // Show "Saved!" feedback briefly after save
     function flashSaved() {
@@ -382,9 +388,16 @@
 
     // ── File selection ─────────────────────────────────────────────────────
     let prevSelectedPath = $state<string | null>(null);
+    let readToken = 0;
 
     async function selectFile(entry: DocFileEntry) {
         if (entry.isDir) return;
+        if (editing) {
+            // Save the draft to the path it was loaded from before switching.
+            // If the save failed, stay on the current file (draft intact).
+            const saved = await finishEditing();
+            if (!saved) return;
+        }
         selectedPath = entry.relativePath;
     }
 
@@ -392,6 +405,8 @@
         if (!selectedPath || selectedPath === prevSelectedPath) return;
         prevSelectedPath = selectedPath;
         fileContent = null;
+        fileLoadError = null;
+        const token = ++readToken;
 
         void (async () => {
             try {
@@ -400,9 +415,15 @@
                     boardId,
                     selectedPath!,
                 );
-                fileContent = content;
+                if (token !== readToken) return; // a newer selection superseded this read
+                if (content === null) {
+                    fileLoadError = `Failed to read "${selectedPath}".`;
+                } else {
+                    fileContent = content;
+                }
             } catch (e) {
-                fileContent = `*${m.docs_error_reading_file({ error: String(e) })}*`;
+                if (token !== readToken) return;
+                fileLoadError = m.docs_error_reading_file({ error: String(e) });
             }
         })();
     });
@@ -446,6 +467,11 @@
                 await loadFiles();
                 const newEntry = findEntry(files, result);
                 if (newEntry) {
+                    // Don't switch selection under an unsaved draft; save it first
+                    if (editing) {
+                        const saved = await finishEditing();
+                        if (!saved) return;
+                    }
                     selectedPath = newEntry.relativePath;
                 }
             } else {
@@ -484,8 +510,10 @@
 
     // ── Editor mode ────────────────────────────────────────────────────────
     function enterEditMode() {
-        if (!fileContent) return;
+        if (fileContent === null) return; // still loading (empty content is fine)
         draftContent = fileContent;
+        // Bind the draft to the path it was loaded from
+        draftPath = selectedPath;
         editing = true;
 
         // Focus textarea on next tick after render
@@ -503,29 +531,69 @@
         }
     }
 
-    async function handleSave() {
-        if (!selectedPath || saving) return;
+    /**
+     * Persist the draft to the path it was loaded from.
+     * Requests are serialized: a request while a save is in flight marks the
+     * draft dirty and runs after it, so no keystrokes are dropped and callers
+     * only get a result once their write has actually happened.
+     * Returns true on success; on failure shows an error and returns false
+     * (the draft is kept and edit mode is not exited).
+     */
+    let saveQueue: Promise<boolean> = Promise.resolve(true);
+
+    function handleSave(): Promise<boolean> {
+        pendingSave = true;
+        const run = saveQueue.then(() => performSave());
+        saveQueue = run.catch(() => false);
+        return run;
+    }
+
+    async function performSave(): Promise<boolean> {
         saving = true;
+        let ok = true;
         try {
-            const saved = await writeDocFile(
-                workspacePath,
-                boardId,
-                selectedPath,
-                draftContent,
-            );
-            if (saved) {
-                fileContent = draftContent;
-                flashSaved();
+            while (pendingSave) {
+                pendingSave = false;
+                const targetPath = draftPath ?? selectedPath;
+                if (!targetPath) break;
+                const content = draftContent;
+                const saved = await writeDocFile(
+                    workspacePath,
+                    boardId,
+                    targetPath,
+                    content,
+                );
+                if (saved) {
+                    if (selectedPath === targetPath) {
+                        fileContent = content;
+                    }
+                    flashSaved();
+                } else {
+                    showError(
+                        "Failed to save. Your changes are still in the editor — try again.",
+                    );
+                    ok = false;
+                    break;
+                }
             }
         } finally {
             saving = false;
         }
+        return ok;
+    }
+
+    /** Save the draft and exit edit mode; returns false (staying in edit mode) if the save failed. */
+    async function finishEditing(): Promise<boolean> {
+        const saved = await handleSave();
+        if (saved) {
+            editing = false;
+            draftPath = null;
+        }
+        return saved;
     }
 
     function exitEditMode() {
-        void handleSave().then(() => {
-            editing = false;
-        });
+        void finishEditing();
     }
 
     function handleEditorKeydown(e: KeyboardEvent) {
@@ -566,16 +634,8 @@
         }
     }
 
-    // When switching files while editing, save first
-    $effect(() => {
-        if (!editing || !selectedPath) return;
-        if (selectedPath !== prevSelectedPath) {
-            // User clicked a different file — save draft first
-            void handleSave().then(() => {
-                editing = false;
-            });
-        }
-    });
+    // Note: switching files while editing is handled in selectFile(), which
+    // saves the draft to its own path BEFORE the selection changes.
 
     // ── File management: rename ───────────────────────────────────────────
     let renamingPath = $state<string | null>(null);
@@ -601,7 +661,7 @@
 
         const newName = renameValue.trim();
         // Preserve extension for files (not dirs)
-        const isDir = oldPath === oldPath.replace(/\//g, "") ? false : true;
+        const isDir = findEntry(files, oldPath)?.isDir ?? false;
         const finalName = isDir
             ? newName
             : newName.endsWith(".md")
@@ -619,6 +679,10 @@
             // If the renamed file was selected, update selection
             if (selectedPath === oldPath) {
                 selectedPath = result;
+            }
+            // Keep an open draft bound to the renamed file
+            if (editing && draftPath === oldPath) {
+                draftPath = result;
             }
             await loadFiles();
         }
@@ -787,12 +851,34 @@
         text = text.replace(/_(.+?)_/g, "<em>$1</em>");
         // Inline code: `code`
         text = text.replace(/`(.+?)`/g, "<code>$1</code>");
-        // Links: [text](url)
-        text = text.replace(
-            /\[(.+?)\]\((.+?)\)/g,
-            '<a href="$2" target="_blank" rel="noopener">$1</a>',
-        );
+        // Links: [text](url) — only http:, https:, mailto: and scheme-less
+        // (relative/anchor) URLs are allowed; anything else becomes "#"
+        text = text.replace(/\[(.+?)\]\((.+?)\)/g, (_match, label: string, url: string) => {
+            const safe = safeHref(url);
+            return `<a href="${safe}" target="_blank" rel="noopener">${label}</a>`;
+        });
         return text;
+    }
+
+    /** Allow http:, https:, mailto: and scheme-less (relative/anchor) URLs; block everything else. */
+    function safeHref(url: string): string {
+        const scheme = url.trim().match(/^[a-z][a-z0-9+.-]*:/i)?.[0]?.toLowerCase();
+        if (!scheme || scheme === "http:" || scheme === "https:" || scheme === "mailto:") {
+            return url;
+        }
+        return "#";
+    }
+
+    /** Open external links (http/https/mailto) with the system opener; leave in-page anchors alone. */
+    function handlePreviewLinkClick(e: MouseEvent) {
+        const anchor = (e.target as HTMLElement).closest("a");
+        if (!anchor) return;
+        const href = anchor.getAttribute("href");
+        if (!href) return;
+        if (/^(https?:|mailto:)/i.test(href)) {
+            e.preventDefault();
+            openUrl(href).catch((err) => showError(String(err)));
+        }
     }
 
     function escapeHtml(text: string): string {
@@ -802,6 +888,24 @@
             .replace(/>/g, "&gt;")
             .replace(/"/g, "&quot;");
     }
+
+    // ── Debounced editor preview ───────────────────────────────────────────
+    // Re-rendering markdown on every keystroke is expensive; debounce it
+    // so typing stays smooth.
+    let previewHtml = $state("");
+    let previewTimer: ReturnType<typeof setTimeout> | null = null;
+
+    $effect(() => {
+        if (!editing) return;
+        const content = draftContent;
+        if (previewTimer) clearTimeout(previewTimer);
+        previewTimer = setTimeout(() => {
+            previewHtml = renderMarkdown(content);
+        }, 200);
+        return () => {
+            if (previewTimer) clearTimeout(previewTimer);
+        };
+    });
 
     // ── File tree rendering helpers ────────────────────────────────────────
     function isSelected(entry: DocFileEntry): boolean {
@@ -1072,6 +1176,10 @@
                         <Notebook size={40} />
                         <p>{m.docs_select_file()}</p>
                     </div>
+                {:else if fileLoadError}
+                    <div class="board-docs-content-empty">
+                        <p class="board-docs-error-msg">{fileLoadError}</p>
+                    </div>
                 {:else if fileContent === null}
                     <div class="board-docs-content-loading">
                         <span>{m.settings_loading()}</span>
@@ -1095,23 +1203,7 @@
                         </div>
                         <!-- svelte-ignore a11y_click_events_have_key_events -->
                         <!-- svelte-ignore a11y_no_static_element_interactions -->
-                        <div
-                            class="markdown-body"
-                            onclick={(e) => {
-                                // Open external links in new window
-                                const target = e.target as HTMLElement;
-                                if (
-                                    target.tagName === "A" &&
-                                    target.getAttribute("target") === "_blank"
-                                ) {
-                                    e.preventDefault();
-                                    const href = target.getAttribute("href");
-                                    if (href) {
-                                        window.open(href, "_blank", "noopener");
-                                    }
-                                }
-                            }}
-                        >
+                        <div class="markdown-body" onclick={handlePreviewLinkClick}>
                             {@html renderMarkdown(fileContent)}
                         </div>
                     </article>
@@ -1207,27 +1299,9 @@
                                 <!-- svelte-ignore a11y_no_static_element_interactions -->
                                 <div
                                     class="markdown-body"
-                                    onclick={(e) => {
-                                        const target = e.target as HTMLElement;
-                                        if (
-                                            target.tagName === "A" &&
-                                            target.getAttribute("target") ===
-                                                "_blank"
-                                        ) {
-                                            e.preventDefault();
-                                            const href =
-                                                target.getAttribute("href");
-                                            if (href) {
-                                                window.open(
-                                                    href,
-                                                    "_blank",
-                                                    "noopener",
-                                                );
-                                            }
-                                        }
-                                    }}
+                                    onclick={handlePreviewLinkClick}
                                 >
-                                    {@html renderMarkdown(draftContent)}
+                                    {@html previewHtml}
                                 </div>
                             </div>
                         </div>

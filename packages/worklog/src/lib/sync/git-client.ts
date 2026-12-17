@@ -18,6 +18,9 @@ export type { RemoteInfo } from './git-commands';
  */
 export class GitClient {
     private workDir: string;
+    // Auth token is passed via env-based config on network commands only —
+    // it must not be persisted in .git/config inside the remote URL.
+    private token = '';
 
     constructor(workDir: string) {
         this.workDir = workDir;
@@ -37,6 +40,39 @@ export class GitClient {
         }
 
         return output.stdout.trim();
+    }
+
+    /**
+     * Executes a git command that talks to the network, with the auth token
+     * supplied through env config (git >= 2.31) instead of the remote URL.
+     */
+    private async execAuthed(...args: string[]): Promise<string> {
+        if (!this.token) {
+            return this.exec(...args);
+        }
+        const cmd = Command.create('git', args, {
+            cwd: this.workDir,
+            env: {
+                GIT_CONFIG_COUNT: '1',
+                GIT_CONFIG_KEY_0: 'http.extraHeader',
+                GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa('x-access-token:' + this.token)}`,
+            },
+        });
+        const output = await cmd.execute();
+
+        if (output.code !== 0) {
+            const errorMsg = output.stderr || output.stdout || `git ${args.join(' ')} failed with code ${output.code}`;
+            throw new Error(errorMsg);
+        }
+
+        return output.stdout.trim();
+    }
+
+    /**
+     * Set the access token used for network commands.
+     */
+    setAuthToken(token: string): void {
+        this.token = token.trim();
     }
 
     /**
@@ -74,19 +110,14 @@ export class GitClient {
     }
 
     /**
-     * Set or update the remote URL.
-     * Injects the access token into the HTTPS URL for authentication.
+     * Set or update the remote URL (kept free of credentials).
      */
-    async setRemote(url: string, token: string): Promise<void> {
-        const remoteUrl = new URL(url);
-        remoteUrl.username = token;
-        const authedUrl = remoteUrl.toString();
-
+    async setRemote(url: string): Promise<void> {
         const remotes = (await this.exec('remote')).split(/\s+/);
         if (remotes.includes('origin')) {
-            await this.exec('remote', 'set-url', 'origin', authedUrl);
+            await this.exec('remote', 'set-url', 'origin', url);
         } else {
-            await this.exec('remote', 'add', 'origin', authedUrl);
+            await this.exec('remote', 'add', 'origin', url);
         }
     }
 
@@ -126,7 +157,7 @@ export class GitClient {
      * Push to the remote.
      */
     async push(branch: string): Promise<void> {
-        await this.exec(...gitPushArgs(branch));
+        await this.execAuthed(...gitPushArgs(branch));
     }
 
     /**
@@ -134,11 +165,11 @@ export class GitClient {
      */
     async pull(branch: string): Promise<void> {
         try {
-            await this.exec('pull', 'origin', branch, '--ff-only');
+            await this.execAuthed('pull', 'origin', branch, '--ff-only');
         } catch (error) {
             // If fast-forward fails, try a regular pull
             if (String(error).includes('fatal: Not possible to fast-forward')) {
-                await this.exec('pull', 'origin', branch, '--no-rebase');
+                await this.execAuthed('pull', 'origin', branch, '--no-rebase');
             } else {
                 throw error;
             }
@@ -149,12 +180,12 @@ export class GitClient {
      * Fetch from remote without merging.
      */
     async fetch(): Promise<void> {
-        await this.exec('fetch', 'origin');
+        await this.execAuthed('fetch', 'origin');
     }
 
     /** Fetch one remote branch so its history can be compared safely. */
     async fetchBranch(branch: string): Promise<void> {
-        await this.exec(
+        await this.execAuthed(
             'fetch',
             '--no-tags',
             'origin',
@@ -188,7 +219,7 @@ export class GitClient {
     }
 
     async inspectRemote(): Promise<RemoteInfo> {
-        const output = await this.exec('ls-remote', '--symref', 'origin');
+        const output = await this.execAuthed('ls-remote', '--symref', 'origin');
         return parseRemoteInfo(output);
     }
 
@@ -232,7 +263,7 @@ export class GitClient {
      * Force push (overwrite remote).
      */
     async forcePush(branch: string): Promise<void> {
-        await this.exec(...gitPushArgs(branch, true));
+        await this.execAuthed(...gitPushArgs(branch, true));
     }
 
     /**

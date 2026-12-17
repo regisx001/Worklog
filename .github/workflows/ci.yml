@@ -6,6 +6,7 @@ on:
       - master
     paths:
       - packages/worklog/src/**
+      - packages/worklog/tests/**
       - packages/worklog/src-tauri/**
       - packages/worklog/static/**
       - packages/worklog/package.json
@@ -17,6 +18,7 @@ on:
   pull_request:
     paths:
       - packages/worklog/src/**
+      - packages/worklog/tests/**
       - packages/worklog/src-tauri/**
       - packages/worklog/static/**
       - packages/worklog/package.json
@@ -49,6 +51,10 @@ jobs:
       - name: Type and Svelte checks
         working-directory: packages/worklog
         run: bun run check
+
+      - name: Sync integration tests
+        working-directory: packages/worklog
+        run: bun run test:sync
 
       - name: Build frontend
         working-directory: packages/worklog

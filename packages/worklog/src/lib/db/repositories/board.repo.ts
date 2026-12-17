@@ -105,7 +105,9 @@ export function parseBoardTabs(raw: string | null | undefined): TabType[] {
         if (Array.isArray(parsed) && parsed.length > 0) {
             // Filter to only valid TabType values
             const valid: TabType[] = ['kanban', 'table', 'timeline', 'calendar', 'docs'];
-            return parsed.filter((t: string) => valid.includes(t as TabType));
+            const filtered = parsed.filter((t: string) => valid.includes(t as TabType));
+            // All-invalid entries must not leave the board with zero tabs
+            return filtered.length > 0 ? filtered : ['kanban'];
         }
     } catch {
         // Malformed JSON — fall back to default

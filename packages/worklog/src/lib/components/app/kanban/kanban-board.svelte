@@ -7,7 +7,6 @@
     import TicketPreviewSheet from "./ticket-preview-sheet.svelte";
     import { getWorkspaceShellContext } from "$lib/hooks/workspace-shell-context";
     import { getTickets } from "$lib/hooks/tickets.svelte";
-    import { getTicketSort } from "$lib/hooks/ticket-sort.svelte";
     import {
         type Ticket,
         type TicketStatus,
@@ -15,7 +14,7 @@
         TICKET_STATUS_CONFIG,
         TICKET_STATUS_ORDER,
     } from "$lib/components/app/types";
-    import { getDb, SettingsRepo } from "$lib/db";
+    import { getDb, SettingsRepo, TicketRepo } from "$lib/db";
     import * as m from "$lib/paraglide/messages.js";
 
     type Column = {
@@ -32,9 +31,7 @@
     const getBoardId = () => shell.boardsApi.active?.id ?? null;
 
     const ticketsHook = getTickets(getWorkspacePath, getBoardId);
-    const sortHook = getTicketSort();
 
-    let loadError = $state<string | null>(null);
     let actionError = $state<string | null>(null);
 
     // Loading is now handled by the parent component (+page.svelte)
@@ -63,12 +60,16 @@
 
     let columns = $derived(
         columnsDef.map((def) => {
+            // Always render in position order: drop positions are computed
+            // from the visual order, so applying the global sort hook here
+            // would desync DnD from persisted positions. The hook's tickets
+            // are already ordered by position.
             const columnTickets = ticketsHook.tickets.filter(
                 (ticket) => ticket.status === def.status,
             );
             return {
                 ...def,
-                tickets: sortHook.sortTickets(columnTickets),
+                tickets: columnTickets,
             };
         }),
     );
@@ -96,6 +97,84 @@
     );
 
     // ── DnD handlers ───────────────────────────────────────────────────────────
+    const POSITION_STEP = 100;
+
+    /**
+     * Position for a ticket dropped at `newIndex` inside `items` (which
+     * already contains the moved ticket), or null when the neighbouring
+     * positions no longer leave room (head drift / midpoint precision
+     * exhausted) and the column needs a rebalance.
+     */
+    function computeDropPosition(
+        items: Array<{ position?: number }>,
+        newIndex: number,
+    ): number | null {
+        if (items.length <= 1) return 1000;
+        if (newIndex === 0) {
+            const next = items[1].position ?? 1000;
+            return next > POSITION_STEP ? next - POSITION_STEP : null;
+        }
+        if (newIndex === items.length - 1) {
+            return (items[newIndex - 1].position ?? 0) + POSITION_STEP;
+        }
+        const prev = items[newIndex - 1].position ?? 0;
+        const next = items[newIndex + 1].position ?? 0;
+        if (next - prev < 1) return null;
+        return (prev + next) / 2;
+    }
+
+    /**
+     * Rewrite the whole target status with clean positions
+     * ((i + 1) * POSITION_STEP), inserting the moved ticket at
+     * `insertIndex` (Number.POSITIVE_INFINITY = very end, past any
+     * not-yet-loaded tickets). The moved ticket goes through
+     * ticketsHook.update (keeps undo + lifecycle events for the user's
+     * move); the bulk fix for the other tickets is written straight to
+     * the repo so it does not spam the undo history, then the hook is
+     * reloaded. Tradeoff: the rebalance itself is not undoable and
+     * load() resets each column to its first page.
+     */
+    async function rebalanceColumn(
+        status: TicketStatus,
+        movedTicketId: string,
+        insertIndex: number,
+    ) {
+        const workspacePath = getWorkspacePath();
+        const boardId = getBoardId();
+        const moved = ticketsHook.tickets.find((t) => t.id === movedTicketId);
+        if (!workspacePath || !boardId || !moved) return;
+
+        const db = await getDb(workspacePath);
+        const others = (
+            await TicketRepo.listTickets(db, boardId, { status })
+        ).filter((t) => t.id !== movedTicketId);
+
+        const index = Math.min(insertIndex, others.length);
+        const ordered = [
+            ...others.slice(0, index),
+            moved,
+            ...others.slice(index),
+        ];
+
+        const positionFor = (i: number) => (i + 1) * POSITION_STEP;
+        const movedIndex = ordered.findIndex((t) => t.id === movedTicketId);
+
+        await ticketsHook.update(movedTicketId, {
+            status,
+            position: positionFor(movedIndex),
+        });
+
+        for (let i = 0; i < ordered.length; i++) {
+            if (ordered[i].id === movedTicketId) continue;
+            const position = positionFor(i);
+            if (ordered[i].position !== position) {
+                await TicketRepo.updateTicket(db, ordered[i].id, { position });
+            }
+        }
+
+        await ticketsHook.load();
+    }
+
     function makeHandlers(targetStatus: TicketStatus) {
         return {
             consider(_e: CustomEvent) {
@@ -124,36 +203,43 @@
                         }
 
                         const items = detail.items;
-                        let newPosition = 0;
+                        const dropAtEnd = newIndex === items.length - 1;
 
-                        if (items.length === 1) {
-                            newPosition = 1000;
-                        } else if (newIndex === 0) {
-                            newPosition = (items[1].position ?? 1000) - 100;
-                        } else if (newIndex === items.length - 1) {
-                            newPosition =
-                                (items[newIndex - 1].position ?? 0) + 100;
+                        // Tickets of the target status currently loaded in
+                        // the hook (unfiltered), excluding the moved one.
+                        const loadedOthers = ticketsHook.tickets.filter(
+                            (t) =>
+                                t.status === targetStatus &&
+                                t.id !== movedTicketId,
+                        ).length;
+                        const hasUnloaded =
+                            (ticketsHook.counts[targetStatus] ?? 0) >
+                            loadedOthers;
+
+                        let position = computeDropPosition(items, newIndex);
+
+                        if (dropAtEnd && hasUnloaded) {
+                            // Dropping at the end of a partially loaded
+                            // column: the real end includes tickets that
+                            // are not loaded yet — rebalance instead of
+                            // writing a bogus position.
+                            position = null;
+                        }
+
+                        if (position !== null) {
+                            await ticketsHook.update(movedTicketId, {
+                                status: targetStatus,
+                                position,
+                            });
                         } else {
-                            const prev = items[newIndex - 1].position ?? 0;
-                            const next = items[newIndex + 1].position ?? 0;
-                            newPosition = (prev + next) / 2;
+                            await rebalanceColumn(
+                                targetStatus,
+                                movedTicketId,
+                                dropAtEnd
+                                    ? Number.POSITIVE_INFINITY
+                                    : newIndex,
+                            );
                         }
-
-                        // Optimistic update of local tickets array for smoother UI
-                        // svelte-dnd-action already handles the visual dom manipulation but
-                        // we need to make sure Svelte state matches immediately before DB call finishes
-                        const ticketIdx = ticketsHook.tickets.findIndex(
-                            (t) => t.id === movedTicketId,
-                        );
-                        if (ticketIdx !== -1) {
-                            // this relies on ticketsHook not preventing direct mutations or reacting to them if needed
-                        }
-
-                        actionError = null;
-                        await ticketsHook.update(movedTicketId, {
-                            status: targetStatus,
-                            position: newPosition,
-                        });
                     } catch (error) {
                         actionError = String(error);
                     }
@@ -198,7 +284,11 @@
 
     async function handleSubmit(data: any) {
         const board_id = getBoardId();
-        if (!board_id) return;
+        if (!board_id) {
+            // Reject so TicketAddEditModal keeps the form open and shows
+            // the error instead of closing as if it had succeeded.
+            throw new Error("No board selected — cannot save the ticket.");
+        }
         actionError = null;
         if (data.id) {
             await ticketsHook.update(data.id, {
@@ -337,15 +427,6 @@
         />
     {/if}
 
-    {#if loadError}
-        <InlineNotification
-            kind="error"
-            title={m.kanban_load_error_title()}
-            subtitle={loadError}
-            hideCloseButton
-        />
-    {/if}
-
     {#if actionError}
         <InlineNotification
             kind="error"
@@ -369,6 +450,9 @@
                 status={col.status}
                 tickets={col.tickets}
                 totalCount={ticketsHook.counts[col.status]}
+                loadedCount={ticketsHook.tickets.filter(
+                    (t) => t.status === col.status,
+                ).length}
                 accentColor={col.accentColor}
                 isLoading={ticketsHook.loading}
                 onconsider={handlers.consider}

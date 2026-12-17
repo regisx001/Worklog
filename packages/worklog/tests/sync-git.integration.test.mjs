@@ -59,10 +59,15 @@ async function withRepositories(run) {
     }
 }
 
+// Unique suffix per commit: two --allow-empty commits with the same
+// message/author/tree created within the same second are byte-identical
+// (same SHA), which makes divergence-based assertions flaky.
+let commitCounter = 0;
+
 function createCommit(local) {
     git(local, ['config', 'user.name', 'Worklog test']);
     git(local, ['config', 'user.email', 'worklog-test@example.invalid']);
-    git(local, ['commit', '--allow-empty', '-m', 'sync fixture']);
+    git(local, ['commit', '--allow-empty', '-m', `sync fixture ${++commitCounter}`]);
 }
 
 function seedRemote(root, remote, branch) {

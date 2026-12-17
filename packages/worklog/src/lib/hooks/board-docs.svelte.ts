@@ -124,24 +124,27 @@ export async function createDocFile(
     fileName: string,
     content = '',
 ): Promise<string | null> {
-    try {
-        const dir = docsDir(workspacePath, boardId);
+    // Validate the name before touching the filesystem
+    if (!fileName.trim()) {
+        throw new Error('File name cannot be empty.');
+    }
+    if (fileName.includes('/') || fileName.includes('\\') || fileName.includes('..')) {
+        throw new Error(`Invalid file name "${fileName}": "/", "\\", and ".." are not allowed.`);
+    }
 
+    const dir = docsDir(workspacePath, boardId);
+
+    // Refuse to overwrite an existing file
+    const fullPath = `${dir}/${fileName}`;
+    if (await exists(fullPath)) {
+        throw new Error(`A file named "${fileName}" already exists.`);
+    }
+
+    try {
         // Ensure docs directory exists
         const dirExists = await exists(dir);
         if (!dirExists) {
             await mkdir(dir, { recursive: true });
-        }
-
-        const fullPath = `${dir}/${fileName}`;
-
-        // Ensure parent subdirectory exists if fileName contains slashes
-        if (fileName.includes('/')) {
-            const parentDir = fullPath.substring(0, fullPath.lastIndexOf('/'));
-            const parentExists = await exists(parentDir);
-            if (!parentExists) {
-                await mkdir(parentDir, { recursive: true });
-            }
         }
 
         await writeTextFile(fullPath, content);

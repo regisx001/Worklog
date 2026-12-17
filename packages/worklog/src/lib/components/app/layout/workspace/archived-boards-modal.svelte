@@ -66,13 +66,15 @@
         });
     }
 
-    async function handleUnarchive(board: Board) {
+    async function handleUnarchive(board: Board): Promise<boolean> {
         unarchivingId = board.id;
         actionError = null;
         try {
             await boardsApi.unarchive(board.id);
+            return true;
         } catch (e) {
             actionError = String(e);
+            return false;
         } finally {
             unarchivingId = null;
         }
@@ -100,9 +102,12 @@
 
     function handleRestoreAndOpen(board: Board) {
         void (async () => {
-            await handleUnarchive(board);
-            open = false;
-            onOpenBoard?.(board.id);
+            // Only close + navigate when the unarchive actually succeeded;
+            // on failure keep the modal open and show the error in it.
+            if (await handleUnarchive(board)) {
+                open = false;
+                onOpenBoard?.(board.id);
+            }
         })();
     }
 </script>

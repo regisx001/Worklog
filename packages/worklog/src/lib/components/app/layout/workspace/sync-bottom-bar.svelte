@@ -18,7 +18,7 @@
     import { getWorkspace } from "$lib/hooks/workspace.svelte";
     import { getDb } from "$lib/db";
     import { formatDateTime } from "$lib/utils/date-format";
-    import type { SyncOperation, SyncResult } from "$lib/sync/types";
+    import type { SyncOperation } from "$lib/sync/types";
 
     import { notifications } from "$lib/hooks/notifications.svelte";
     import * as m from "$lib/paraglide/messages.js";
@@ -26,7 +26,6 @@
     const syncConfig = getSyncConfig();
     const workspace = getWorkspace();
 
-    let lastResult = $state<SyncResult | null>(null);
     let resolutionOpen = $state(false);
     let forcePushOpen = $state(false);
 
@@ -41,7 +40,6 @@
 
     async function handleSync(operation: SyncOperation) {
         if (isWorking || !workspace.path) return;
-        lastResult = null;
 
         try {
             const result = await runSyncOperation(
@@ -49,11 +47,10 @@
                 syncConfig.config,
                 operation,
             );
-            lastResult = result;
             if (result.status === "success") {
                 syncConfig.updateLastSynced(result.timestamp);
                 const db = await getDb(workspace.path);
-                await syncConfig.save(db);
+                await syncConfig.save(db, workspace.path);
                 notifications.add({
                     kind: "success",
                     title:
