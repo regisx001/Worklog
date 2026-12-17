@@ -430,11 +430,14 @@
 
     // ── Create new note (inline filename input) ────────────────────────────
     let creatingFile = $state(false);
+    // Relative path of the folder to create the file in (null = docs root)
+    let creatingInFolder = $state<string | null>(null);
     let newFileName = $state("");
     let newFileInputEl = $state<HTMLInputElement | null>(null);
 
     function startCreateFile() {
         creatingFile = true;
+        creatingInFolder = null;
         newFileName = "";
         // If docs dir doesn't exist yet, suggest README.md as default
         if (!hasDocsDir) {
@@ -446,22 +449,42 @@
         });
     }
 
+    /** Create a new file inside an existing folder. */
+    function startCreateFileInFolder(entry: DocFileEntry) {
+        creatingFile = true;
+        creatingInFolder = entry.relativePath;
+        newFileName = "";
+        // Make sure the target folder is expanded so the file shows up
+        expandedFolders.add(entry.relativePath);
+        expandedFolders = new Set(expandedFolders);
+        requestAnimationFrame(() => {
+            newFileInputEl?.focus();
+            newFileInputEl?.select();
+        });
+    }
+
     async function confirmCreateFile() {
         const name = newFileName.trim();
+        // Consume the input immediately: the onblur handler re-fires when
+        // Enter removes the input, and must not create the file twice.
+        newFileName = "";
+        const folder = creatingInFolder;
+        creatingInFolder = null;
         if (!name) {
             creatingFile = false;
             return;
         }
 
         clearError();
-        const fileName = name.endsWith(".md") ? name : `${name}.md`;
+        const baseName = name.endsWith(".md") ? name : `${name}.md`;
+        const fileName = folder ? `${folder}/${baseName}` : baseName;
         creatingFile = false;
         try {
             const result = await createDocFile(
                 workspacePath,
                 boardId,
                 fileName,
-                `# ${fileName.replace(".md", "")}\n\n`,
+                `# ${baseName.replace(".md", "")}\n\n`,
             );
             if (result) {
                 await loadFiles();
@@ -491,6 +514,7 @@
         } else if (e.key === "Escape") {
             e.preventDefault();
             creatingFile = false;
+            creatingInFolder = null;
         }
     }
 
@@ -722,8 +746,12 @@
                 entry.relativePath,
             );
             if (deleted) {
-                // If the deleted file was selected, clear selection
-                if (selectedPath === entry.relativePath) {
+                // Clear the selection if the deleted file — or any file
+                // inside the deleted folder — was selected
+                if (
+                    selectedPath === entry.relativePath ||
+                    selectedPath?.startsWith(`${entry.relativePath}/`)
+                ) {
                     selectedPath = null;
                     fileContent = null;
                 }
@@ -748,13 +776,27 @@
     }
 
     async function confirmCreateFolder() {
-        if (!newFolderValue.trim()) {
+        const name = newFolderValue.trim();
+        // Consume the input: blur re-fires after Enter removes the input.
+        newFolderValue = "";
+        if (!name) {
             creatingFolder = false;
             return;
         }
         creatingFolder = false;
-        await createDocFolder(workspacePath, boardId, newFolderValue.trim());
-        await loadFiles();
+        try {
+            const result = await createDocFolder(workspacePath, boardId, name);
+            if (result) {
+                await loadFiles();
+                // Expand the newly created folder so it's immediately visible
+                expandedFolders.add(result);
+                expandedFolders = new Set(expandedFolders);
+            } else {
+                showError("Failed to create folder. Check that the workspace is writable.");
+            }
+        } catch (e) {
+            showError(String(e));
+        }
     }
 
     function handleNewFolderKeydown(e: KeyboardEvent) {
@@ -916,6 +958,32 @@
         return expandedFolders.has(entry.relativePath);
     }
 
+    /**
+     * Flattened visible tree rows: folders render their children (at any
+     * nesting depth) only while expanded. One flat list keeps the markup
+     * simple and makes deep hierarchies reachable, unlike the old
+     * two-level-only rendering where sub-folders and their files never
+     * showed up.
+     */
+    interface TreeRow {
+        entry: DocFileEntry;
+        depth: number;
+    }
+
+    const treeRows = $derived.by(() => {
+        const rows: TreeRow[] = [];
+        const walk = (entries: DocFileEntry[], depth: number) => {
+            for (const entry of entries) {
+                rows.push({ entry, depth });
+                if (entry.isDir && isExpanded(entry)) {
+                    walk(entry.children, depth + 1);
+                }
+            }
+        };
+        walk(files, 0);
+        return rows;
+    });
+
     function fileIcon(_entry: DocFileEntry): any {
         return Document;
     }
@@ -996,7 +1064,9 @@
                                 bind:this={newFileInputEl}
                                 type="text"
                                 class="tree-inline-input"
-                                placeholder={m.docs_filename_placeholder()}
+                                placeholder={creatingInFolder
+                                    ? `${creatingInFolder.split("/").pop()}/…`
+                                    : m.docs_filename_placeholder()}
                                 bind:value={newFileName}
                                 onkeydown={handleNewFileKeydown}
                                 onblur={confirmCreateFile}
@@ -1019,22 +1089,24 @@
                             />
                         </div>
                     {/if}
-                    {#each files as entry (entry.relativePath)}
-                        {#if entry.isDir}
-                            <div class="tree-folder">
+                    {#each treeRows as row (row.entry.relativePath)}
+                        {#if row.entry.isDir}
+                            <!-- svelte-ignore a11y_click_events_have_key_events -->
+                            <div class="tree-file-row tree-file-row--folder">
                                 <button
                                     class="tree-folder-toggle"
+                                    style="padding-left: {10 + row.depth * 16}px"
                                     onclick={() =>
-                                        toggleFolder(entry.relativePath)}
-                                    aria-expanded={isExpanded(entry)}
+                                        toggleFolder(row.entry.relativePath)}
+                                    aria-expanded={isExpanded(row.entry)}
                                 >
-                                    {#if isExpanded(entry)}
+                                    {#if isExpanded(row.entry)}
                                         <ChevronDown size={14} />
                                     {:else}
                                         <ChevronRight size={14} />
                                     {/if}
                                     <Folder size={14} />
-                                    {#if renamingPath === entry.relativePath}
+                                    {#if renamingPath === row.entry.relativePath}
                                         <input
                                             bind:this={renameInputEl}
                                             type="text"
@@ -1046,89 +1118,36 @@
                                             aria-label={m.docs_rename_folder()}
                                         />
                                     {:else}
-                                        <span>{entry.name}</span>
+                                        <span>{row.entry.name}</span>
                                     {/if}
                                 </button>
-                                {#if isExpanded(entry)}
-                                    <div class="tree-folder-children">
-                                        {#each entry.children as child (child.relativePath)}
-                                            <!-- svelte-ignore a11y_click_events_have_key_events -->
-                                            <div
-                                                class="tree-file-row"
-                                                class:tree-file-row--selected={isSelected(
-                                                    child,
-                                                )}
-                                            >
-                                                <button
-                                                    class="tree-file"
-                                                    onclick={() =>
-                                                        selectFile(child)}
-                                                >
-                                                    <Document size={14} />
-                                                    {#if renamingPath === child.relativePath}
-                                                        <input
-                                                            bind:this={
-                                                                renameInputEl
-                                                            }
-                                                            type="text"
-                                                            class="tree-inline-input"
-                                                            bind:value={
-                                                                renameValue
-                                                            }
-                                                            onkeydown={handleRenameKeydown}
-                                                            onblur={confirmRename}
-                                                            onclick={(e) =>
-                                                                e.stopPropagation()}
-                                                            aria-label={m.docs_rename_file()}
-                                                        />
-                                                    {:else}
-                                                        <span>{child.name}</span
-                                                        >
-                                                    {/if}
-                                                </button>
-                                                <div class="tree-file-actions">
-                                                    <button
-                                                        class="tree-action-btn"
-                                                        onclick={() =>
-                                                            startRename(child)}
-                                                        aria-label={m.docs_rename()}
-                                                        title={m.docs_rename()}
-                                                    >
-                                                        <Edit size={12} />
-                                                    </button>
-                                                    <button
-                                                        class="tree-action-btn tree-action-btn--delete"
-                                                        onclick={() =>
-                                                            confirmDelete(
-                                                                child,
-                                                            )}
-                                                        disabled={deletingPath ===
-                                                            child.relativePath}
-                                                        aria-label={m.table_delete()}
-                                                        title={m.table_delete()}
-                                                    >
-                                                        <TrashCan size={12} />
-                                                    </button>
-                                                </div>
-                                            </div>
-                                        {/each}
-                                    </div>
-                                {/if}
+                                <div class="tree-file-actions">
+                                    <button
+                                        class="tree-action-btn"
+                                        onclick={() =>
+                                            startCreateFileInFolder(row.entry)}
+                                        aria-label={m.docs_create_new_note()}
+                                        title={m.docs_create_new_note()}
+                                    >
+                                        <DocumentAdd size={12} />
+                                    </button>
+                                </div>
                             </div>
                         {:else}
                             <!-- svelte-ignore a11y_click_events_have_key_events -->
                             <div
                                 class="tree-file-row"
                                 class:tree-file-row--selected={isSelected(
-                                    entry,
+                                    row.entry,
                                 )}
                             >
                                 <button
                                     class="tree-file"
-                                    onclick={() => selectFile(entry)}
+                                    style="padding-left: {10 + row.depth * 16}px"
+                                    onclick={() => selectFile(row.entry)}
                                 >
                                     <Document size={14} />
-                                    {#if renamingPath === entry.relativePath}
+                                    {#if renamingPath === row.entry.relativePath}
                                         <input
                                             bind:this={renameInputEl}
                                             type="text"
@@ -1140,13 +1159,13 @@
                                             aria-label={m.docs_rename_file()}
                                         />
                                     {:else}
-                                        <span>{entry.name}</span>
+                                        <span>{row.entry.name}</span>
                                     {/if}
                                 </button>
                                 <div class="tree-file-actions">
                                     <button
                                         class="tree-action-btn"
-                                        onclick={() => startRename(entry)}
+                                        onclick={() => startRename(row.entry)}
                                         aria-label={m.docs_rename()}
                                         title={m.docs_rename()}
                                     >
@@ -1154,9 +1173,9 @@
                                     </button>
                                     <button
                                         class="tree-action-btn tree-action-btn--delete"
-                                        onclick={() => confirmDelete(entry)}
+                                        onclick={() => confirmDelete(row.entry)}
                                         disabled={deletingPath ===
-                                            entry.relativePath}
+                                            row.entry.relativePath}
                                         aria-label={m.table_delete()}
                                         title={m.table_delete()}
                                     >
@@ -1558,10 +1577,6 @@
 
     .tree-folder-toggle {
         font-weight: 500;
-    }
-
-    .tree-folder-children {
-        padding-left: 1.25rem;
     }
 
     .tree-file span,
