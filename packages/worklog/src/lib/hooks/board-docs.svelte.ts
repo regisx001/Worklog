@@ -255,9 +255,17 @@ export async function createDocFolder(
     boardId: string,
     folderName: string,
 ): Promise<string | null> {
-    // Same rules as file names — a folder is one path segment
-    if (!folderName.trim() || folderName.includes('/') || folderName.includes('\\') || folderName.includes('..')) {
+    // Subpaths ("parent/sub") are allowed so folders can be created inside
+    // folders; every segment must be a plain directory name.
+    if (!folderName.trim() || folderName.includes('\\')) {
         throw new Error(`Invalid folder name "${folderName}".`);
+    }
+    for (const segment of folderName.split('/')) {
+        if (!segment.trim() || segment === '.' || segment === '..') {
+            throw new Error(
+                `Invalid folder name "${folderName}": empty, "." or ".." path segments are not allowed.`,
+            );
+        }
     }
     try {
         const dir = docsDir(workspacePath, boardId);

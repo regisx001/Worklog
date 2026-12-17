@@ -9,6 +9,7 @@
         ChevronDown,
         TrashCan,
         Notebook,
+        Renew,
     } from "carbon-icons-svelte";
     import { Button } from "carbon-components-svelte";
     import {
@@ -548,6 +549,10 @@
 
     // Global Ctrl+S handler (catches it even if textarea isn't focused)
     function handleWindowKeydown(e: KeyboardEvent) {
+        if (e.key === "Escape" && contextMenu) {
+            closeContextMenu();
+            return;
+        }
         if (!editing) return;
         if ((e.ctrlKey || e.metaKey) && e.key === "s") {
             e.preventDefault();
@@ -764,12 +769,27 @@
 
     // ── File management: create folder ─────────────────────────────────────
     let creatingFolder = $state(false);
+    // Relative path of the parent folder (null = docs root)
+    let creatingFolderIn = $state<string | null>(null);
     let newFolderValue = $state("");
     let newFolderInputEl = $state<HTMLInputElement | null>(null);
 
     function startCreateFolder() {
         creatingFolder = true;
+        creatingFolderIn = null;
         newFolderValue = "";
+        requestAnimationFrame(() => {
+            newFolderInputEl?.focus();
+        });
+    }
+
+    /** Create a new subfolder inside an existing folder. */
+    function startCreateFolderIn(entry: DocFileEntry) {
+        creatingFolder = true;
+        creatingFolderIn = entry.relativePath;
+        newFolderValue = "";
+        expandedFolders.add(entry.relativePath);
+        expandedFolders = new Set(expandedFolders);
         requestAnimationFrame(() => {
             newFolderInputEl?.focus();
         });
@@ -779,17 +799,28 @@
         const name = newFolderValue.trim();
         // Consume the input: blur re-fires after Enter removes the input.
         newFolderValue = "";
+        const parent = creatingFolderIn;
+        creatingFolderIn = null;
         if (!name) {
             creatingFolder = false;
             return;
         }
         creatingFolder = false;
         try {
-            const result = await createDocFolder(workspacePath, boardId, name);
+            const folderName = parent ? `${parent}/${name}` : name;
+            const result = await createDocFolder(
+                workspacePath,
+                boardId,
+                folderName,
+            );
             if (result) {
                 await loadFiles();
-                // Expand the newly created folder so it's immediately visible
-                expandedFolders.add(result);
+                // Expand every ancestor (and the new folder itself) so the
+                // folder is immediately visible at its nesting depth
+                const parts = result.split("/");
+                for (let i = 1; i <= parts.length; i++) {
+                    expandedFolders.add(parts.slice(0, i).join("/"));
+                }
                 expandedFolders = new Set(expandedFolders);
             } else {
                 showError("Failed to create folder. Check that the workspace is writable.");
@@ -806,6 +837,7 @@
         } else if (e.key === "Escape") {
             e.preventDefault();
             creatingFolder = false;
+            creatingFolderIn = null;
         }
     }
 
@@ -984,12 +1016,42 @@
         return rows;
     });
 
+    // ── Tree context menu (right-click) ───────────────────────────────────
+    let contextMenu = $state<{
+        x: number;
+        y: number;
+        /** null = opened on the tree background (root actions) */
+        entry: DocFileEntry | null;
+    } | null>(null);
+
+    function openTreeContextMenu(e: MouseEvent, entry: DocFileEntry | null) {
+        e.preventDefault();
+        // Row handlers stop propagation so the nav background handler
+        // doesn't overwrite the entry with null
+        e.stopPropagation();
+        // Keep the menu on screen even when right-clicking near the edge
+        contextMenu = {
+            x: Math.min(e.clientX, window.innerWidth - 220),
+            y: Math.min(e.clientY, window.innerHeight - 260),
+            entry,
+        };
+    }
+
+    function closeContextMenu() {
+        contextMenu = null;
+    }
+
+    function menuAction(fn: () => void) {
+        closeContextMenu();
+        fn();
+    }
+
     function fileIcon(_entry: DocFileEntry): any {
         return Document;
     }
 </script>
 
-<svelte:window onkeydown={handleWindowKeydown} />
+<svelte:window onkeydown={handleWindowKeydown} onclick={closeContextMenu} />
 
 <div class="board-docs">
     {#if loading}
@@ -1056,7 +1118,12 @@
                 {#if actionError}
                     <div class="board-docs-error-bar">{actionError}</div>
                 {/if}
-                <nav class="board-docs-tree-list" aria-label={m.docs_document_files()}>
+                <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+                <nav
+                    class="board-docs-tree-list"
+                    aria-label={m.docs_document_files()}
+                    oncontextmenu={(e) => openTreeContextMenu(e, null)}
+                >
                     {#if creatingFile}
                         <div class="tree-create-input">
                             <Document size={14} />
@@ -1092,7 +1159,12 @@
                     {#each treeRows as row (row.entry.relativePath)}
                         {#if row.entry.isDir}
                             <!-- svelte-ignore a11y_click_events_have_key_events -->
-                            <div class="tree-file-row tree-file-row--folder">
+                            <!-- svelte-ignore a11y_no_static_element_interactions -->
+                            <div
+                                class="tree-file-row tree-file-row--folder"
+                                oncontextmenu={(e) =>
+                                    openTreeContextMenu(e, row.entry)}
+                            >
                                 <button
                                     class="tree-folder-toggle"
                                     style="padding-left: {10 + row.depth * 16}px"
@@ -1135,11 +1207,14 @@
                             </div>
                         {:else}
                             <!-- svelte-ignore a11y_click_events_have_key_events -->
+                            <!-- svelte-ignore a11y_no_static_element_interactions -->
                             <div
                                 class="tree-file-row"
                                 class:tree-file-row--selected={isSelected(
                                     row.entry,
                                 )}
+                                oncontextmenu={(e) =>
+                                    openTreeContextMenu(e, row.entry)}
                             >
                                 <button
                                     class="tree-file"
@@ -1333,6 +1408,112 @@
         <code>docs: {docsDir(workspacePath, boardId)}</code>
         <code>ws: {workspacePath || "(empty)"}</code>
     </footer>
+
+    <!-- ── Tree context menu (right-click) ─────────────────────────────── -->
+    {#if contextMenu}
+        {@const menuEntry = contextMenu.entry}
+        {@const menuX = contextMenu.x}
+        {@const menuY = contextMenu.y}
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+            class="tree-context-menu"
+            style="left: {menuX}px; top: {menuY}px"
+            role="menu"
+            tabindex="-1"
+            onclick={(e) => e.stopPropagation()}
+            oncontextmenu={(e) => e.preventDefault()}
+        >
+            {#if menuEntry?.isDir}
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() =>
+                        menuAction(() => startCreateFileInFolder(menuEntry))}
+                >
+                    <DocumentAdd size={14} />
+                    {m.docs_create_new_note()}
+                </button>
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() =>
+                        menuAction(() => startCreateFolderIn(menuEntry))}
+                >
+                    <FolderAdd size={14} />
+                    {m.docs_create_new_folder()}
+                </button>
+                <div class="tree-context-separator"></div>
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => startRename(menuEntry))}
+                >
+                    <Edit size={14} />
+                    {m.docs_rename()}
+                </button>
+                <button
+                    class="tree-context-item tree-context-item--danger"
+                    role="menuitem"
+                    onclick={() => menuAction(() => confirmDelete(menuEntry))}
+                >
+                    <TrashCan size={14} />
+                    {m.table_delete()}
+                </button>
+            {:else if menuEntry}
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => selectFile(menuEntry))}
+                >
+                    <Document size={14} />
+                    Open file
+                </button>
+                <div class="tree-context-separator"></div>
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => startRename(menuEntry))}
+                >
+                    <Edit size={14} />
+                    {m.docs_rename()}
+                </button>
+                <button
+                    class="tree-context-item tree-context-item--danger"
+                    role="menuitem"
+                    onclick={() => menuAction(() => confirmDelete(menuEntry))}
+                >
+                    <TrashCan size={14} />
+                    {m.table_delete()}
+                </button>
+            {:else}
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => startCreateFile())}
+                >
+                    <DocumentAdd size={14} />
+                    {m.docs_create_new_note()}
+                </button>
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => startCreateFolder())}
+                >
+                    <FolderAdd size={14} />
+                    {m.docs_create_new_folder()}
+                </button>
+                <div class="tree-context-separator"></div>
+                <button
+                    class="tree-context-item"
+                    role="menuitem"
+                    onclick={() => menuAction(() => void loadFiles())}
+                >
+                    <Renew size={14} />
+                    Refresh
+                </button>
+            {/if}
+        </div>
+    {/if}
 </div>
 
 <style>
@@ -1593,6 +1774,45 @@
         gap: 0.125rem;
         padding-right: 0.25rem;
         flex-shrink: 0;
+    }
+
+    /* ── Tree context menu (right-click) ────────────────────────────────── */
+    .tree-context-menu {
+        position: fixed;
+        z-index: 1000;
+        min-width: 11rem;
+        padding: 0.25rem 0;
+        background: var(--cds-ui-01, #ffffff);
+        border: 1px solid var(--cds-ui-03, #e0e0e0);
+        border-radius: 4px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+    }
+
+    .tree-context-item {
+        all: unset;
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 0.375rem 0.75rem;
+        font-size: 0.8125rem;
+        color: var(--cds-text-01);
+        cursor: pointer;
+    }
+
+    .tree-context-item:hover {
+        background: var(--cds-hover-ui, #e8e8e8);
+    }
+
+    .tree-context-item--danger {
+        color: var(--cds-danger-01, #da1e28);
+    }
+
+    .tree-context-separator {
+        height: 1px;
+        margin: 0.25rem 0;
+        background: var(--cds-ui-03, #e0e0e0);
     }
 
     .tree-file-row:hover .tree-file-actions {
